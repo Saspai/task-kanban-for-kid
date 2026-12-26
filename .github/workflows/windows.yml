@@ -19,16 +19,16 @@ jobs:
           python-version: "3.13"
       - run: python -m unittest
       - run: pip install pyinstaller==6.16.0
-      - run: pyinstaller --onefile --name TaskKanban --add-data "static;static" server.py
-      - run: python .github/smoke.py dist/TaskKanban.exe
+      - run: pyinstaller --onefile --name Y7Planner --add-data "static;static" server.py
+      - run: python .github/smoke.py dist/Y7Planner.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: TaskKanban
-          path: dist/TaskKanban.exe
+          name: Y7Planner
+          path: dist/Y7Planner.exe
       - if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "任务看板 $GITHUB_REF_NAME" --notes-file .github/release.md --verify-tag
-          gh release upload "$GITHUB_REF_NAME" dist/TaskKanban.exe --clobber
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Y7 Planner $GITHUB_REF_NAME" --notes-file .github/release.md --verify-tag
+          gh release upload "$GITHUB_REF_NAME" dist/Y7Planner.exe --clobber

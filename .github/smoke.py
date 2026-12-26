@@ -1,4 +1,4 @@
-"""启动打包好的 exe，验证能用。用法：python .github/smoke.py dist/TaskKanban.exe"""
+"""启动打包好的 exe，验证能用。用法：python .github/smoke.py dist/Y7Planner.exe"""
 import json
 import os
 import subprocess
@@ -40,13 +40,13 @@ def titles():
 
 
 p = start()
-for f in ("app.js", "stats.js", "report.js", "style.css"):
+for f in ("app.js", "stats.js", "report.js", "i18n.js", "style.css"):
     assert urlopen(U + f).status == 200, f
 urlopen(Request(U + "api/tasks", json.dumps({"title": "中文任务"}).encode(), {"Content-Type": "application/json"}))
 assert subprocess.run([exe], env=env, stdin=subprocess.DEVNULL, timeout=60).returncode == 0, "重复双击应正常退出"
 assert "中文任务" in titles()
 stop(p)
-data = os.path.join(home, "TaskKanban", "data")
+data = os.path.join(home, "Y7Planner", "data")
 assert os.path.exists(os.path.join(data, "tasks.db")) and os.listdir(os.path.join(data, "backups")), data
 p = start()
 assert "中文任务" in titles(), "重启后数据丢失"

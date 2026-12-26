@@ -1,1 +1,1 @@
-{"version":"0.0.1","configurations":[{"name":"kanban","runtimeExecutable":"python3","runtimeArgs":["server.py"],"port":8765}]}
+{"version":"0.0.1","configurations":[{"name":"y7-planner","runtimeExecutable":"python3","runtimeArgs":["server.py"],"port":8766}]}

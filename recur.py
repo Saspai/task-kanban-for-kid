@@ -1,4 +1,4 @@
-"""固定工作的周期规则（纯函数，便于测试）。"""
+"""重复任务的周期规则（纯函数，便于测试）。Repeat rules."""
 from calendar import monthrange
 from datetime import date, timedelta
 
@@ -13,23 +13,25 @@ def _day(y, m, d):
     return last if d == -1 else min(d, last)
 
 
+def _week(d):
+    """从固定的周一起数的周序号，用来判断隔周。"""
+    return (d.toordinal() - 1) // 7
+
+
 def matches(rule, d):
     f = rule["freq"]
     if f == "daily":
         return True
     if f == "workday":
         return d.weekday() < 5
-    if f == "weekly":
-        return d.isoweekday() in (rule.get("weekdays") or [])
+    if f in ("weekly", "fortnightly"):
+        if d.isoweekday() not in (rule.get("weekdays") or []):
+            return False
+        first = parse(rule["start_date"]) if rule.get("start_date") else date(2024, 1, 1)
+        return f == "weekly" or (_week(d) - _week(first)) % 2 == 0
     if d.day != _day(d.year, d.month, int(rule.get("day") or 1)):
         return False
-    if f == "monthly":
-        return True
-    if f == "quarterly":  # month = 季度内第几个月 1-3
-        return (d.month - 1) % 3 + 1 == int(rule.get("month") or 1)
-    if f == "yearly":
-        return d.month == int(rule.get("month") or 1)
-    return False
+    return f == "monthly" or (f == "yearly" and d.month == int(rule.get("month") or 1))
 
 
 def shift(d, mode):
@@ -40,29 +42,29 @@ def shift(d, mode):
     return d - timedelta(days=wd - 4) if mode == "before" else d + timedelta(days=7 - wd)
 
 
-def occurrences(rule, start, end):
-    """返回截止日落在 [start, end] 内的 (原定日, 实际截止日)。"""
-    lo, hi = start, end
-    if rule.get("start_date"):
-        lo_rule = parse(rule["start_date"])
-    else:
-        lo_rule = date.min
-    hi_rule = parse(rule["end_date"]) if rule.get("end_date") else date.max
+def in_term(d, terms):
+    return any(t["from"] <= d.isoformat() <= t["to"] for t in terms)
+
+
+def occurrences(rule, start, end, terms=()):
+    """返回截止日落在 [start, end] 内的 (原定日, 实际截止日)。term_only 时只保留学期内的。"""
+    first = parse(rule["start_date"]) if rule.get("start_date") else date.min
+    last = parse(rule["end_date"]) if rule.get("end_date") else date.max
     out = []
-    d = lo - timedelta(days=3)
-    while d <= hi + timedelta(days=3):
-        if lo_rule <= d <= hi_rule and matches(rule, d):
+    d = start - timedelta(days=3)
+    while d <= end + timedelta(days=3):
+        if first <= d <= last and matches(rule, d):
             due = shift(d, rule.get("weekend") or "none")
-            if lo <= due <= hi:
+            if start <= due <= end and (not rule.get("term_only") or in_term(due, terms)):
                 out.append((d, due))
         d += timedelta(days=1)
     return out
 
 
-def to_generate(rule, last_occ, today):
+def to_generate(rule, last_occ, today, terms=()):
     """本次应生成的任务。已错过的只补最近一次，避免停机后刷屏。"""
     begin = parse(last_occ) if last_occ else today - timedelta(days=1)
     end = today + timedelta(days=int(rule.get("lead_days") or 0))
-    occ = [(o, due) for o, due in occurrences(rule, min(begin, today) - timedelta(days=3), end) if o > begin]
+    occ = [(o, due) for o, due in occurrences(rule, min(begin, today) - timedelta(days=3), end, terms) if o > begin]
     past = [x for x in occ if x[1] < today]
     return past[-1:] + [x for x in occ if x[1] >= today]

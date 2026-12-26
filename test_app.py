@@ -11,13 +11,14 @@ from urllib.request import Request, urlopen
 
 os.environ["TASKS_DATA"] = tempfile.mkdtemp()
 import recur
+import seed
 import server
 
 D = date.fromisoformat
 
 
-def due(rule, a, b):
-    return [x[1].isoformat() for x in recur.occurrences(rule, D(a), D(b))]
+def due(rule, a, b, terms=()):
+    return [x[1].isoformat() for x in recur.occurrences(rule, D(a), D(b), terms)]
 
 
 class Recur(unittest.TestCase):
@@ -30,11 +31,24 @@ class Recur(unittest.TestCase):
         self.assertEqual(due({"freq": "monthly", "day": -1, "weekend": "before"}, "2027-01-01", "2027-01-31"), ["2027-01-29"])
         self.assertEqual(due({"freq": "monthly", "day": -1, "weekend": "after"}, "2027-02-01", "2027-02-10"), ["2027-02-01"])
 
-    def test_weekly_quarterly_yearly(self):
+    def test_weekly_fortnightly_yearly(self):
         self.assertEqual(due({"freq": "weekly", "weekdays": [1, 5]}, "2027-01-04", "2027-01-10"), ["2027-01-04", "2027-01-08"])
-        self.assertEqual(due({"freq": "quarterly", "month": 3, "day": 25}, "2027-01-01", "2027-12-31"),
-                         ["2027-03-25", "2027-06-25", "2027-09-25", "2027-12-25"])
+        # 从周四开始，当周算第一周；跨年也不能错位
+        self.assertEqual(due({"freq": "fortnightly", "weekdays": [5], "start_date": "2026-12-24"}, "2026-12-20", "2027-01-31"),
+                         ["2026-12-25", "2027-01-08", "2027-01-22"])
         self.assertEqual(due({"freq": "yearly", "month": 7, "day": 1}, "2026-01-01", "2027-12-31"), ["2026-07-01", "2027-07-01"])
+
+    def test_term_only(self):
+        r = {"freq": "weekly", "weekdays": [5], "term_only": True}
+        terms = seed.PRESETS["NSW"][:2]
+        self.assertEqual(due(r, "2027-04-02", "2027-05-07", terms), ["2027-04-02", "2027-04-09", "2027-04-30", "2027-05-07"])
+        self.assertEqual(due(r, "2027-04-02", "2027-05-07"), [])
+
+    def test_presets_valid(self):
+        for state, terms in seed.PRESETS.items():
+            flat = [d for t in terms for d in (D(t["from"]), D(t["to"]))]
+            self.assertEqual((len(terms), flat), (4, sorted(flat)), state)
+            self.assertFalse([d for d in flat if d.weekday() > 4], state)
 
     def test_missed_only_latest(self):
         got = recur.to_generate({"freq": "daily", "lead_days": 1}, "2027-01-01", D("2027-01-10"))
@@ -67,26 +81,52 @@ class Api(unittest.TestCase):
         return next(t for t in self.call("GET", "state")[1]["tasks"] if t["id"] == i)
 
     def test_task_flow(self):
-        i = self.call("POST", "tasks", {"title": "测试", "due_date": "2027-01-05"})[1]["id"]
-        self.assertEqual(self.task(i)["status"], "backlog")
-        self.call("PATCH", "tasks/%d" % i, {"owner_id": "1", "_actor": "甲"})
+        i = self.call("POST", "tasks", {"title": "Test", "due_date": "2027-01-05"})[1]["id"]
         self.assertEqual(self.task(i)["status"], "todo")
+        self.call("PATCH", "tasks/%d" % i, {"owner_id": "2"})
         self.call("PATCH", "tasks/%d" % i, {"status": "done"})
         self.assertEqual(self.task(i)["progress"], 100)
         self.assertTrue(self.task(i)["done_at"])
         self.call("PATCH", "tasks/%d" % i, {"status": "doing"})
         self.assertIsNone(self.task(i)["done_at"])
-        logs = self.call("POST", "tasks/%d/logs" % i, {"text": "已联系"})[1]
-        self.assertEqual(logs[0]["text"], "已联系")
-        self.assertTrue(any("待分配 → 待开始" in x["text"] and x["actor"] == "甲" for x in logs))
+        logs = self.call("POST", "tasks/%d/logs" % i, {"text": "Halfway"})[1]
+        self.assertEqual((logs[0]["kind"], logs[0]["text"]), ("note", "Halfway"))
+        events = [json.loads(x["text"]) for x in logs if x["kind"] == "event"]
+        self.assertIn({"en": "Who: Anyone → Mum", "zh": "谁来做：未指定 → 妈妈"}, events)
+        self.assertIn({"en": "Status: To do → Done", "zh": "进展：要做 → 已完成"}, events)
         self.assertEqual(self.call("DELETE", "tasks/%d" % i)[0], 200)
 
+    def test_translation_kept_until_edited(self):
+        t = next(x for x in self.call("GET", "state")[1]["tasks"] if x["title"] == "Lab safety poster")
+        self.call("PATCH", "tasks/%d" % t["id"], {"title": t["title_zh"], "priority": 2})  # 中文界面下保存，标题未改
+        t = self.task(t["id"])
+        self.assertEqual((t["title"], t["title_zh"], t["demo"]), ("Lab safety poster", "实验室安全海报", 1))
+        self.call("PATCH", "tasks/%d" % t["id"], {"title": "化学海报"})
+        t = self.task(t["id"])
+        self.assertEqual((t["title"], t["title_zh"], t["demo"]), ("化学海报", "", 0))
+
+    def test_errors_in_both_languages(self):
+        with open(server.__file__, encoding="utf-8") as f:
+            src = f.read()
+        for m in re.findall(r'(?:Bad|fail)\((?:\d+, )?"([^"]+)"\)', src):
+            self.assertIn(m, server.ERR_EN)
+        err = self.call("POST", "tasks", {"title": ""})[1]["error"]
+        self.assertEqual(err, {"zh": "名称不能为空", "en": "Please enter a name"})
+
+    def test_terms(self):
+        t = [{"from": "2027-02-01", "to": "2027-04-09"}, {"from": "2027-04-01", "to": "2027-07-02"}]
+        self.assertEqual(self.call("POST", "terms", {"state": "", "terms": t})[0], 400)
+        self.assertEqual(self.call("POST", "terms", {"state": "", "terms": [{"from": "2027-02-01", "to": ""}]})[0], 400)
+        self.assertEqual(self.call("POST", "terms", {"state": "VIC", "terms": seed.PRESETS["VIC"]})[0], 200)
+        s = self.call("GET", "state")[1]
+        self.assertEqual((s["state"], s["terms"]), ("VIC", seed.PRESETS["VIC"]))
+
     def test_invalid(self):
-        for b in ({"title": " "}, {"title": "x", "due_date": "bad"}, {"title": "x", "hours": -1}, {"title": "x", "status": "zz"},
+        for b in ({"title": " "}, {"title": "x", "due_date": "bad"}, {"title": "x", "minutes": -1}, {"title": "x", "status": "zz"},
                   {"title": "x", "start_date": "2027-02-02", "due_date": "2027-02-01"}):
             self.assertEqual(self.call("POST", "tasks", b)[0], 400, b)
-        self.assertEqual(self.call("POST", "depts", {"name": "办公室"})[0], 400)
-        self.assertEqual(self.call("DELETE", "depts/1")[0], 400)
+        self.assertEqual(self.call("POST", "types", {"name": "Homework"})[0], 400)
+        self.assertEqual(self.call("DELETE", "types/1")[0], 400)
         self.assertEqual(self.call("GET", "state", Host="evil.example")[0], 403)
         self.assertEqual(self.call("POST", "tasks", {"title": "x"}, **{"Content-Type": "text/plain"})[0], 415)
 
@@ -126,21 +166,19 @@ class Api(unittest.TestCase):
                 self.assertEqual(r.status, 200, f)
 
     def test_missing_refs_and_overflow(self):
-        for b in ({"owner_id": 9999}, {"dept_id": 9999}, {"category_id": 9999}, {"assigner_id": 9999}, {"helpers": [9999]},
+        for b in ({"owner_id": 9999}, {"type_id": 9999}, {"category_id": 9999}, {"helpers": [9999]},
                   {"owner_id": 10 ** 30}, {"progress": float("inf")}):
             self.assertEqual(self.call("POST", "tasks", dict(b, title="x"))[0], 400, b)
         self.assertEqual(self.call("GET", "tasks/%d/logs" % 10 ** 30)[0], 400)
         self.assertEqual(self.call("GET", "upcoming?from=0001-01-01&to=0001-01-02")[0], 400)
 
     def test_z_clear_demo_keeps_own(self):
-        i = self.call("POST", "tasks", {"title": "自己的", "owner_id": 1})[1]["id"]
-        self.call("PATCH", "people/5", {"name": "真实姓名"})  # 改过名的示例人员也要保留
+        i = self.call("POST", "tasks", {"title": "Mine", "owner_id": 1})[1]["id"]
         self.call("POST", "clear-demo")
         s = self.call("GET", "state")[1]
         self.assertIn(i, [t["id"] for t in s["tasks"]])
         self.assertFalse([t for t in s["tasks"] if t["demo"]])
-        self.assertEqual([p["id"] for p in s["people"]], [1, 5])
-        self.assertFalse(s["has_demo"])
+        self.assertEqual((len(s["people"]), len(s["categories"]), s["has_demo"]), (3, 8, False))
 
 
 if __name__ == "__main__":

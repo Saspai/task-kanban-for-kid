@@ -5,39 +5,37 @@ const pad = n => String(n).padStart(2, '0');
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const day = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
-const round1 = n => Math.round(n * 10) / 10;
+const monday = d => addDays(d, -((d.getDay() + 6) % 7));
+const daysTo = s => Math.round((day(s) - day(today())) / 864e5);
 const today = () => iso(new Date());
+const mins = ts => ts.reduce((s, t) => s + t.minutes, 0);
 
-const STATUS = [['backlog', '待分配'], ['todo', '待开始'], ['doing', '进行中'], ['review', '待审核'], ['done', '已完成']];
-const PRIO = [[4, '紧急'], [3, '重要'], [2, '普通'], [1, '较低']];
-const REMIND = [[-1, '不提醒'], [0, '到时提醒'], [30, '提前 30 分钟'], [60, '提前 1 小时'], [1440, '提前 1 天'], [4320, '提前 3 天'], [10080, '提前 7 天']];
-const FREQ = [['daily', '每天'], ['workday', '每个工作日（周一至周五）'], ['weekly', '每周'], ['monthly', '每月'], ['quarterly', '每季度'], ['yearly', '每年']];
-const WEEK = ['一', '二', '三', '四', '五', '六', '日'];
-const VIEWS = [['board', '看板'], ['list', '列表'], ['calendar', '日历'], ['fixed', '固定工作'], ['remind', '提醒'], ['report', '周报月报'], ['stats', '统计'], ['settings', '设置']];
+const STATUS = [['backlog', L('以后做', 'Later')], ['todo', L('要做', 'To do')], ['doing', L('正在做', 'Doing')], ['review', L('待检查', 'To check')], ['done', L('已完成', 'Done')]];
+const PRIO = [[4, L('紧急', 'Urgent')], [3, L('重要', 'Important')], [2, L('普通', 'Normal')], [1, L('不急', 'Low')]];
+const REMIND = [[-1, L('不提醒', 'No reminder')], [0, L('到时提醒', 'When it’s due')], [30, L('提前 30 分钟', '30 minutes before')], [60, L('提前 1 小时', '1 hour before')], [1440, L('提前 1 天', '1 day before')], [4320, L('提前 3 天', '3 days before')], [10080, L('提前 7 天', '7 days before')]];
+const FREQ = [['daily', L('每天', 'Every day')], ['workday', L('周一至周五', 'Monday to Friday')], ['weekly', L('每周', 'Every week')], ['fortnightly', L('每两周', 'Every fortnight')], ['monthly', L('每月', 'Every month')], ['yearly', L('每年', 'Every year')]];
+const WEEK = L('周一 周二 周三 周四 周五 周六 周日', 'Mon Tue Wed Thu Fri Sat Sun').split(' ');
+const VIEWS = [['today', L('今天', 'Today')], ['board', L('看板', 'Board')], ['list', L('列表', 'List')], ['calendar', L('日历', 'Calendar')], ['fixed', L('重复任务', 'Repeating')], ['report', L('小结', 'Review')], ['stats', L('统计', 'Stats')], ['settings', L('设置', 'Settings')]];
 const label = (list, v) => (list.find(x => x[0] === v) || [])[1] || '';
 
-let S = null, view = 'board', groupBy = 'status', showDone = false, moreDone = false, sort = ['due_date', 1], month = new Date(), plans = [], dragId = null, dirty = false;
-let me = localStorage.getItem('me') || '';
-const F = { q: '', cat: '', dept: '', owner: '', prio: '' };
+let S = null, view = VIEWS.some(v => v[0] === location.hash.slice(1)) ? location.hash.slice(1) : 'today';
+let groupBy = 'status', showDone = false, moreDone = false, sort = ['due_date', 1], month = new Date(), plans = [], dragId = null, dirty = false;
+const F = { q: '', cat: '', type: '', owner: '', prio: '' };
 
 const find = (t, id) => S[t].find(x => x.id === id);
-const name = (t, id) => find(t, id)?.name || '';
-const actor = () => name('people', Number(me));
+const name = (t, id) => { const x = find(t, id); return x ? own(x, 'name') : ''; };
+const who = t => name('people', t.owner_id) || L('没定', 'Anyone');
 
 async function api(method, path, body) {
   const opt = { method };
-  if (method !== 'GET') { opt.headers = { 'Content-Type': 'application/json' }; opt.body = JSON.stringify({ ...body, _actor: actor() }); }
+  if (method !== 'GET') { opt.headers = { 'Content-Type': 'application/json' }; opt.body = JSON.stringify(body || {}); }
   let r;
-  try { r = await fetch('/api/' + path, opt); } catch { throw new Error('无法连接看板服务，请确认启动窗口仍开着'); }
+  try { r = await fetch('/api/' + path, opt); } catch { throw new Error(L('无法连接，请确认启动窗口仍开着', 'Can’t connect. Check that the planner window is still open.')); }
   const j = await r.json();
-  if (!r.ok) throw new Error(j.error || '操作失败');
+  if (!r.ok) throw new Error(j.error?.[ZH ? 'zh' : 'en'] || L('操作失败', 'That didn’t work'));
   return j;
 }
-// 已删除或停用的人员、科室、分类不能继续留在“我是”和筛选条件里
-function dropStale() {
-  if (me && !find('people', Number(me))?.active) { if (F.owner === me) F.owner = ''; me = ''; localStorage.removeItem('me'); }
-  for (const [k, t] of [['cat', 'categories'], ['dept', 'depts'], ['owner', 'people']]) if (F[k] && F[k] !== 'none' && !find(t, Number(F[k]))) F[k] = '';
-}
+function dropStale() { for (const [k, t] of [['cat', 'categories'], ['type', 'types'], ['owner', 'people']]) if (F[k] && F[k] !== 'none' && !find(t, Number(F[k]))) F[k] = ''; }
 async function loadView() { if (view === 'calendar') await loadPlans(); if (view === 'report') await Report.load(); }
 async function load() { S = await api('GET', 'state'); dropStale(); await loadView(); }
 async function act(fn) { try { await fn(); await load(); render(); return true; } catch (e) { toast(e.message); return false; } }
@@ -50,47 +48,75 @@ function toast(text, id) {
   setTimeout(() => b.remove(), 7000);
 }
 
+/* ---------- 学期 ---------- */
+const termAt = d => S.terms.find(t => t.from <= d && d <= t.to);
+// 学期编号按同一年内的顺序；周次从开学那一周算第 1 周
+const termNo = t => S.terms.filter(x => x.from.slice(0, 4) === t.from.slice(0, 4)).indexOf(t) + 1;
+const weekNo = (t, d) => Math.round((monday(day(d)) - monday(day(t.from))) / 6048e5) + 1;
+// 首页倒计时：放假时数到开学，上学时数到放假
+function countdown() {
+  const d = today(), t = termAt(d), n = t || S.terms.find(x => x.from > d);
+  if (!n) return `<p>${L('请在设置中填写新的学期日期', 'Add the next term dates in Settings')}</p>`;
+  const left = daysTo(t ? t.to : n.from), no = termNo(n);
+  const text = t ? L(`第 ${no} 学期第 ${weekNo(t, d)} 周，${left ? '距离学期结束' : '今天是最后一天'}`, `Term ${no}, Week ${weekNo(t, d)}. ${left ? 'Countdown to the last day' : 'Last day today'}`)
+    : L(`第 ${no} 学期开学倒计时`, `Countdown to Term ${no}`);
+  return `<div class="big">T-${left}<small>${L('天', left === 1 ? 'day' : 'days')}</small></div><p>${text}</p>`;
+}
+// 当天任务完成多少，火箭就沿弧线飞多远
+function flight(done, total) {
+  const p = total ? done / total : 0, k = .1 + .74 * p, q = 1 - k, P = [[34, 128], [270, -46], [476, 62]];
+  const at = i => q * q * P[0][i] + 2 * q * k * P[1][i] + k * k * P[2][i], d = i => 2 * q * (P[1][i] - P[0][i]) + 2 * k * (P[2][i] - P[1][i]);
+  const [x, y] = [at(0), at(1)], turn = Math.atan2(d(1), d(0)) * 180 / Math.PI + 90, curve = `M${P[0]}Q${P[1]} ${P[2]}`;
+  const text = !total ? L('今天没有任务，休息待命', 'No tasks today. Standing by') : done === total ? L(`${total} 件全部完成，登月成功！`, `All ${total} done. You made it to the moon!`) : L(`今天完成 ${done} / ${total}`, `${done} of ${total} done today`);
+  return `<figure><svg viewBox="0 0 520 150" role="img" aria-label="${esc(text)}">
+    <path d="${curve}" fill="none" stroke="#4a545f" stroke-width="1.5" stroke-dasharray="3 6"/><path d="${curve}" fill="none" stroke="#fff" stroke-width="2" pathLength="100" stroke-dasharray="${total ? k * 100 : 0} 200"/>
+    <circle cx="34" cy="128" r="20" fill="#338ced"/><path d="M20 118Q30 110 37 117T50 119Q52 130 42 130T28 136Q17 130 20 118Z" fill="#58c98a"/>
+    <g class="bob"><circle cx="488" cy="58" r="24" fill="#f1e6c8"/><circle cx="500" cy="47" r="4" fill="#dccfa9"/><circle cx="474" cy="70" r="3" fill="#dccfa9"/><circle cx="481" cy="55" r="2" fill="#1a1f26"/><circle cx="494" cy="55" r="2" fill="#1a1f26"/><path d="M482 63Q487.500 69 493 63" fill="none" stroke="#1a1f26" stroke-width="2" stroke-linecap="round"/></g>
+    <g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${turn.toFixed(1)}) scale(.85)">${ROCKET}</g></svg><figcaption>${text}</figcaption></figure>`;
+}
+function launch(el) {
+  const r = el.getBoundingClientRect();
+  document.body.insertAdjacentHTML('beforeend', rocketSvg('launch'));
+  const x = document.body.lastElementChild;
+  x.style.left = r.left + r.width / 2 - 22 + 'px'; x.style.top = r.top - 20 + 'px';
+  setTimeout(() => x.remove(), 1400);
+}
+
 /* ---------- 任务判断 ---------- */
 const dueAt = t => new Date(`${t.due_date}T${t.due_time || '23:59'}:${t.due_time ? '00' : '59'}`);
 const isLate = t => t.status !== 'done' && !!t.due_date && new Date() > dueAt(t);
 const onTime = t => new Date(t.done_at) <= new Date(t.due_date + 'T23:59:59');
 const remindAt = t => new Date(new Date(`${t.due_date}T${t.due_time || '09:00'}:00`) - t.remind_min * 6e4);
-const isNear = t => t.status !== 'done' && !!t.due_date && !isLate(t) && (t.due_date === today() || (t.remind_min >= 0 && new Date() >= remindAt(t)));
-
-function filtered() {
-  const q = F.q.trim().toLowerCase();
-  return S.tasks.filter(t => (!q || (t.title + ' ' + t.descr).toLowerCase().includes(q))
-    && (!F.cat || String(t.category_id) === F.cat) && (!F.dept || String(t.dept_id) === F.dept)
-    && (!F.prio || String(t.priority) === F.prio)
-    && (!F.owner || (F.owner === 'none' ? !t.owner_id : String(t.owner_id) === F.owner || (view !== 'stats' && t.helpers.includes(Number(F.owner))))));
-}
+const isToday = t => t.status !== 'done' && t.due_date === today() && !isLate(t);
 const byUrgency = (a, b) => b.priority - a.priority || (a.due_date || '9').localeCompare(b.due_date || '9') || a.id - b.id;
+const byDue = (a, b) => (a.due_date + (a.due_time || '99')).localeCompare(b.due_date + (b.due_time || '99')) || byUrgency(a, b);
+const hasText = t => { const q = F.q.trim().toLowerCase(); return !q || [t.title, t.title_zh, t.descr].join(' ').toLowerCase().includes(q); };
+const passes = t => hasText(t) && (!F.cat || String(t.category_id) === F.cat) && (!F.type || String(t.type_id) === F.type) && (!F.prio || String(t.priority) === F.prio)
+  && (!F.owner || String(t.owner_id ?? 'none') === F.owner || (view !== 'stats' && t.helpers.includes(Number(F.owner))));
+const filtered = () => S.tasks.filter(passes);
 
 /* ---------- 小组件 ---------- */
-const catTag = c => `<span class="cat"><i class="sw" style="background:var(--c${c.slot || 0})"></i>${esc(c.name)}</span>`;
-const taskCat = t => catTag(find('categories', t.category_id) || { name: '未分类', slot: 0 });
+const catTag = c => `<span class="cat"><i class="sw" style="background:var(--c${c.slot || 0})"></i>${esc(own(c, 'name'))}</span>`;
+const taskCat = t => catTag(find('categories', t.category_id) || { name: L('未分科目', 'No subject'), slot: 0 });
 function dueText(t) {
-  if (!t.due_date) return '<span>未设截止</span>';
-  const n = Math.round((day(t.due_date) - day(today())) / 864e5), md = t.due_date.slice(0, 4) === today().slice(0, 4) ? t.due_date.slice(5).replace('-', '/') : t.due_date;
-  const rel = n === 0 ? '今天' : n === 1 ? '明天' : md, time = t.due_time ? ' ' + t.due_time : '';
-  if (isLate(t)) return `<span class="due late">逾期${n < 0 ? ` ${-n} 天` : time}</span>`;
-  return `<span class="due ${isNear(t) ? 'near' : ''}">${rel}${time}</span>`;
+  if (!t.due_date) return `<span>${L('没有日期', 'No date')}</span>`;
+  const n = daysTo(t.due_date), time = t.due_time ? ' ' + t.due_time : '';
+  if (isLate(t)) return `<span class="due late">${n < 0 ? L(`逾期 ${-n} 天`, `${plural(-n, 'day')} late`) : L('逾期', 'Late') + time}</span>`;
+  const rel = n === 0 ? L('今天', 'Today') : n === 1 ? L('明天', 'Tomorrow') : dDay(t.due_date);
+  return `<span class="due ${t.status !== 'done' && n >= 0 && n <= 1 ? 'near' : ''}">${rel}${time}</span>`;
 }
 const opts = (list, v) => list.map(([k, l]) => `<option value="${esc(k)}" ${String(k) === String(v ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('');
-const refs = (t, v) => S[t].filter(x => t !== 'people' || x.active || x.id === v).map(x => [x.id, x.name]);
+const refs = (t, v) => S[t].filter(x => t !== 'people' || x.active || x.id === v).map(x => [x.id, own(x, 'name')]);
 
 /* ---------- 页面框架 ---------- */
-function reminders() {
-  const open = S.tasks.filter(t => t.status !== 'done');
-  return { late: open.filter(isLate).sort((a, b) => dueAt(a) - dueAt(b)), near: open.filter(isNear).sort((a, b) => dueAt(a) - dueAt(b)), none: open.filter(t => !t.owner_id).sort(byUrgency) };
-}
 function render() {
   if (!S) return;
-  const R = reminders(), hot = new Set([...R.late, ...R.near]).size;
-  document.title = (hot ? `(${hot}) ` : '') + '任务看板';
-  $('#nav').innerHTML = VIEWS.map(([k, l]) => `<button data-act="go" data-v="${k}" ${view === k ? 'aria-current="page"' : ''}>${l}${k === 'remind' && hot ? `<span class="count hot">${hot}</span>` : ''}</button>`).join('');
-  $('#me').innerHTML = `<option value="">未选择</option>` + opts(refs('people'), me);
-  $('#notice').innerHTML = S.has_demo ? '<span>当前含有示例数据，人员均为虚构。</span><button data-act="clear-demo">清空示例数据</button>' : '';
+  const hot = S.tasks.filter(t => t.status !== 'review' && (isLate(t) || isToday(t))).length, app = L('七年级任务本', 'Y7 Planner');
+  document.title = (hot ? `(${hot}) ` : '') + app;
+  $('#brand').innerHTML = rocketSvg() + esc(app);
+  document.querySelectorAll('.lang button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.v === 'zh') === ZH));
+  $('#nav').innerHTML = VIEWS.map(([k, l]) => `<button data-act="go" data-v="${k}" ${view === k ? 'aria-current="page"' : ''}>${l}${k === 'today' && hot ? `<span class="count hot">${hot}</span>` : ''}</button>`).join('');
+  $('#notice').innerHTML = S.has_demo ? `<span>${L('现在显示的是示例任务。', 'These are sample tasks.')}</span><button data-act="clear-demo">${L('清空示例，开始使用', 'Clear them and start fresh')}</button>` : '';
   const keep = document.activeElement?.id === 'q' ? $('#q').selectionStart : null;
   $('#head').innerHTML = header();
   if (keep !== null && $('#q')) { $('#q').focus(); $('#q').setSelectionRange(keep, keep); }
@@ -98,69 +124,105 @@ function render() {
 }
 function renderView() {
   const scroll = [...document.querySelectorAll('.cards')].map(e => e.scrollTop), box = $('#view'), top = box.scrollTop, left = box.scrollLeft;
-  box.innerHTML = { board, list, calendar, fixed, remind, report: () => Report.view(), stats: () => Stats.view(), settings }[view]();
+  box.innerHTML = { today: todayView, board, list, calendar, fixed, report: () => Report.view(), stats: () => Stats.view(), settings }[view]();
   document.querySelectorAll('.cards').forEach((e, i) => { e.scrollTop = scroll[i] || 0; });
   box.scrollTop = top; box.scrollLeft = left;
 }
 function header() {
-  const title = `<h2>${label(VIEWS, view)}</h2>`, add = '<button class="primary" data-act="new-task">新建任务</button>';
-  if (view === 'settings') return `<div class="bar">${title}</div>`;
-  if (view === 'fixed') return `<div class="bar">${title}<button class="primary" data-act="new-fixed">新建固定工作</button></div>`;
-  if (view === 'remind') return `<div class="bar">${title}${'Notification' in window && Notification.permission === 'default' ? '<button data-act="notify">开启桌面通知</button>' : ''}${add}</div>`;
-  const sel = (k, l, list) => `<select data-filter="${k}" aria-label="${l}"><option value="">${l}</option>${opts(list, F[k])}</select>`;
-  const filters = `<input id="q" type="search" placeholder="搜索任务" aria-label="搜索任务" value="${esc(F.q)}">
-    ${sel('cat', '全部分类', refs('categories'))}${sel('dept', '全部科室', refs('depts'))}${sel('owner', '全部人员', [['none', '未分配'], ...refs('people', Number(F.owner))])}${sel('prio', '全部优先级', PRIO)}
-    ${me ? `<button data-act="mine">${F.owner === me ? '查看全部' : '只看我的'}</button>` : ''}`;
+  const h = `<h2>${view === 'today' ? LONG.format(new Date()) : label(VIEWS, view)}</h2>`, add = `<button class="primary" data-act="new-task">${L('新建任务', 'New task')}</button>`;
+  if (view === 'settings') return `<div class="bar">${h}</div>`;
+  if (view === 'fixed') return `<div class="bar">${h}<button class="primary" data-act="new-fixed">${L('新建重复任务', 'New repeating task')}</button></div>`;
+  if (view === 'today') return `<div class="bar">${h}${'Notification' in window && Notification.permission === 'default' ? `<button data-act="notify">${L('开启桌面通知', 'Turn on notifications')}</button>` : ''}${add}</div>`;
+  const sel = (k, l, list) => `<select data-filter="${k}" aria-label="${l}"><option value="">${l}</option>${opts(list, F[k])}</select>`, find_ = L('搜索任务', 'Search tasks');
+  const filters = `<input id="q" type="search" placeholder="${find_}" aria-label="${find_}" value="${esc(F.q)}">
+    ${sel('cat', L('全部科目', 'All subjects'), refs('categories'))}${sel('type', L('全部类型', 'All types'), refs('types'))}${sel('owner', L('所有人', 'Everyone'), [['none', L('没定谁来做', 'Anyone')], ...refs('people', Number(F.owner))])}${sel('prio', L('全部优先级', 'All priorities'), PRIO)}`;
   let extra = '';
-  if (view === 'board') extra = `<label class="check">分组<select data-group>${opts([['status', '进展'], ['category_id', '分类'], ['dept_id', '责任科室'], ['owner_id', '责任人'], ['priority', '优先级']], groupBy)}</select></label>`;
-  if ((view === 'board' && groupBy !== 'status') || view === 'list') extra += `<label class="check"><input type="checkbox" data-done ${showDone ? 'checked' : ''}>显示已完成</label>`;
-  if (view === 'list') extra += '<button data-act="list-csv">导出 CSV</button>';
+  if (view === 'board') extra = `<label class="check">${L('分组', 'Group by')}<select data-group>${opts([['status', L('进展', 'Status')], ['category_id', L('科目', 'Subject')], ['type_id', L('类型', 'Type')], ['priority', L('优先级', 'Priority')], ['owner_id', L('谁来做', 'Who')]], groupBy)}</select></label>`;
+  if ((view === 'board' && groupBy !== 'status') || view === 'list') extra += `<label class="check"><input type="checkbox" data-done ${showDone ? 'checked' : ''}>${L('显示已完成', 'Show finished')}</label>`;
+  if (view === 'list') extra += `<button data-act="list-csv">${L('导出 CSV', 'Export CSV')}</button>`;
   if (view === 'report') extra = Report.header();
-  if (view === 'calendar') extra = `<button data-act="month" data-n="-1" aria-label="上个月">‹</button><b>${month.getFullYear()} 年 ${month.getMonth() + 1} 月</b><button data-act="month" data-n="1" aria-label="下个月">›</button><button data-act="month" data-n="0">今天</button>`;
-  return `<div class="bar">${title}${extra}${add}</div>${view === 'stats' ? Stats.header() : ''}<div class="bar">${filters}</div>`;
+  if (view === 'calendar') extra = `<button data-act="month" data-n="-1" aria-label="${L('上个月', 'Previous month')}">‹</button><b>${MONTH.format(month)}</b><button data-act="month" data-n="1" aria-label="${L('下个月', 'Next month')}">›</button><button data-act="month" data-n="0">${L('今天', 'Today')}</button>`;
+  return `<div class="bar">${h}${extra}${add}</div>${view === 'stats' ? Stats.header() : ''}<div class="bar">${filters}</div>`;
+}
+
+/* ---------- 今天 ---------- */
+function todayView() {
+  const open = S.tasks.filter(t => t.status !== 'done' && t.status !== 'review'), week = iso(addDays(new Date(), 7));
+  const late = open.filter(isLate).sort(byDue), now = open.filter(isToday).sort(byDue), check = S.tasks.filter(t => t.status === 'review').sort(byUrgency);
+  const next = open.filter(t => t.due_date > today() && t.due_date <= week).sort(byDue), done = S.tasks.filter(t => t.status === 'done' && (t.done_at || '').slice(0, 10) === today());
+  const row = t => `<tr><td class="tick"><button data-act="finish" data-id="${t.id}" aria-label="${esc(L(`完成：${title(t)}`, `Finish: ${title(t)}`))}" title="${L('完成', 'Finish')}"></button></td><td class="t"><button class="link" data-act="open" data-id="${t.id}">${esc(title(t))}</button></td><td>${taskCat(t)}</td><td>${esc(name('types', t.type_id))}</td><td class="num">${dur(t.minutes)}</td><td>${dueText(t)}</td></tr>`;
+  const sec = (h, ts, empty) => ts.length || empty ? `<div class="group"><h3>${h} <span class="count">${ts.length}${ts.length ? ` · ${dur(mins(ts))}` : ''}</span></h3>${ts.length ? `<div class="panel todo"><table>${ts.map(row).join('')}</table></div>` : `<p class="empty">${empty}</p>`}</div>` : '';
+  const p = 'Notification' in window ? Notification.permission : 'denied';
+  return `<div class="hero"><div>${countdown()}</div>${flight(done.length, done.length + late.length + now.length)}</div>${sec(L('逾期', 'Overdue'), late)}${sec(L('今天要做', 'Due today'), now, done.length ? L('今天的任务都做完了！', 'All done for today!') : L('今天没有到期的任务', 'Nothing due today'))}
+    ${sec(L('接下来 7 天', 'Next 7 days'), next, L('接下来 7 天没有到期的任务', 'Nothing due in the next 7 days'))}${sec(L('等家长检查', 'Waiting for a parent to check'), check)}
+    <p class="hint">${p === 'granted' ? L('桌面通知已开启，页面保持打开时会提醒。', 'Notifications are on while this page is open.') : L('提醒只在这个页面打开时显示。', 'Reminders show only while this page is open.')}</p>`;
+}
+function checkReminders() {
+  let seen; try { seen = JSON.parse(localStorage.getItem('seen')) || {}; } catch { seen = {}; }
+  const n = new Date(), td = today(), fresh = [];
+  for (const t of S.tasks) {
+    if (t.status === 'done' || !t.due_date || t.remind_min < 0) continue;
+    const ev = [];
+    if (isLate(t)) ev.push([`${t.id}|late|${td}`, L('逾期', 'Overdue')]);
+    else {
+      if (t.due_date === td) ev.push([`${t.id}|day|${td}`, L('今天截止', 'Due today')]);
+      if (n >= remindAt(t)) ev.push([`${t.id}|at|${t.due_date} ${t.due_time}|${t.remind_min}`, L('快到期了', 'Due soon')]);
+    }
+    const news = ev.filter(e => !seen[e[0]]);
+    news.forEach(e => { seen[e[0]] = td; });
+    if (news.length) fresh.push([t, news[0][1]]);
+  }
+  const old = iso(addDays(n, -60));
+  for (const k in seen) if (seen[k] < old) delete seen[k];
+  localStorage.setItem('seen', JSON.stringify(seen));
+  if (!fresh.length) return;
+  const msgs = fresh.length > 3 ? [[null, L(`有 ${fresh.length} 件任务要留意：`, `${fresh.length} tasks need attention: `) + fresh.slice(0, 3).map(x => title(x[0])).join(L('、', ', ')) + '…']] : fresh.map(([t, w]) => [t.id, `${w}${L('：', ': ')}${title(t)}${t.due_time ? ` (${t.due_time})` : ''}`]);
+  for (const [id, m] of msgs) {
+    toast(m, id);
+    if ('Notification' in window && Notification.permission === 'granted') { const x = new Notification(L('任务提醒', 'Task reminder'), { body: m }); x.onclick = () => { window.focus(); ACT.go({ v: 'today' }); }; }
+  }
 }
 
 /* ---------- 看板 ---------- */
 function card(t) {
-  const ck = t.checklist, p = find('people', t.owner_id);
+  const ck = t.checklist, meta = [name('types', t.type_id), t.owner_id === defaultOwner() ? '' : who(t)].filter(Boolean).join(' · ');
   return `<button class="card" draggable="true" data-act="open" data-id="${t.id}">
     <span class="row">${taskCat(t)}${t.priority >= 3 ? `<span class="p${t.priority}">${label(PRIO, t.priority)}</span>` : ''}</span>
-    <b>${esc(t.title)}</b>
+    <b>${esc(title(t))}</b>
     ${t.status !== 'done' && t.progress ? `<span class="row"><span class="meter"><i style="width:${t.progress}%"></i></span>${t.progress}%</span>` : ''}
-    <span class="row"><span class="who">${p ? `<span class="av" aria-hidden="true">${esc([...p.name][0])}</span>${esc(p.name)}` : '未分配'}${t.helpers.length ? ` +${t.helpers.length}` : ''}</span>${t.status === 'done' ? `<span>${esc((t.done_at || '').slice(5, 10).replace('-', '/'))} 完成</span>` : dueText(t)}</span>
-    <span class="row"><span>${esc(name('depts', t.dept_id) || '未指定科室')}</span><span>${ck.length ? `清单 ${ck.filter(x => x.done).length}/${ck.length} · ` : ''}${t.hours} 小时</span></span></button>`;
+    <span class="row"><span>${esc(meta)}</span>${t.status === 'done' ? `<span>${t.done_at ? dShort(t.done_at.slice(0, 10)) : ''}</span>` : dueText(t)}</span>
+    <span class="row"><span>${dur(t.minutes)}</span>${ck.length ? `<span>${L('步骤', 'Steps')} ${ck.filter(x => x.done).length}/${ck.length}</span>` : ''}</span></button>`;
 }
 function board() {
   let ts = filtered();
   if (groupBy !== 'status' && !showDone) ts = ts.filter(t => t.status !== 'done');
-  const owners = S.people.filter(p => p.active || ts.some(t => t.owner_id === p.id)).map(p => [p.id, p.name + (p.active ? '' : '（已停用）')]);
-  const src = { status: STATUS, priority: PRIO, category_id: [...refs('categories'), ['', '未分类']], dept_id: [...refs('depts'), ['', '未指定科室']], owner_id: [['', '未分配'], ...owners] }[groupBy];
+  const owners = S.people.filter(p => p.active || ts.some(t => t.owner_id === p.id)).map(p => [p.id, own(p, 'name')]);
+  const src = { status: STATUS, priority: PRIO, category_id: [...refs('categories'), ['', L('未分科目', 'No subject')]], type_id: [...refs('types'), ['', L('未分类型', 'No type')]], owner_id: [...owners, ['', L('没定谁来做', 'Anyone')]] }[groupBy];
   return `<div class="board">${src.map(([k, l]) => {
-    let list = ts.filter(t => String(t[groupBy] ?? '') === String(k)).sort(byUrgency), more = '';
-    const n = list.length;
+    let ls = ts.filter(t => String(t[groupBy] ?? '') === String(k)).sort(byUrgency), more = '';
+    const n = ls.length;
     if (k === 'done') {
-      list.sort((a, b) => (b.done_at || '').localeCompare(a.done_at || ''));
-      if (n > 20 && !moreDone) { list = list.slice(0, 20); more = `<button class="plain" data-act="more-done">显示其余 ${n - 20} 件</button>`; }
+      ls.sort((a, b) => (b.done_at || '').localeCompare(a.done_at || ''));
+      if (n > 20 && !moreDone) { ls = ls.slice(0, 20); more = `<button class="plain" data-act="more-done">${L(`显示其余 ${n - 20} 件`, `Show ${n - 20} more`)}</button>`; }
     }
-    return `<div class="col" data-key="${k}"><h3>${esc(l)}<span class="count">${n}</span><button class="plain" data-act="new-in" data-key="${k}" aria-label="在“${esc(l)}”中新建">＋</button></h3><div class="cards">${list.map(card).join('') || '<p class="empty">暂无任务</p>'}${more}</div></div>`;
+    return `<div class="col" data-key="${k}"><h3>${esc(l)}<span class="count">${n}</span><button class="plain" data-act="new-in" data-key="${k}" aria-label="${esc(L(`在“${l}”中新建`, `New task in ${l}`))}">＋</button></h3><div class="cards">${ls.map(card).join('') || `<p class="empty">${L('没有任务', 'No tasks')}</p>`}${more}</div></div>`;
   }).join('')}</div>`;
 }
 
 /* ---------- 列表 ---------- */
-const COLS = [['title', '任务', t => t.title], ['category_id', '分类', t => name('categories', t.category_id)], ['status', '进展', t => STATUS.findIndex(s => s[0] === t.status)],
-  ['progress', '进度', t => t.progress], ['priority', '优先级', t => t.priority], ['dept_id', '责任科室', t => name('depts', t.dept_id)], ['owner_id', '责任人', t => name('people', t.owner_id)],
-  ['start_date', '开始', t => t.start_date || ''], ['due_date', '截止', t => t.due_date || '9999'], ['hours', '工时', t => t.hours]];
+const COLS = [['title', L('任务', 'Task'), title], ['category_id', L('科目', 'Subject'), t => name('categories', t.category_id)], ['type_id', L('类型', 'Type'), t => name('types', t.type_id)], ['status', L('进展', 'Status'), t => STATUS.findIndex(s => s[0] === t.status)],
+  ['progress', L('进度', 'Progress'), t => t.progress], ['priority', L('优先级', 'Priority'), t => t.priority], ['owner_id', L('谁来做', 'Who'), who],
+  ['due_date', L('截止', 'Due'), t => t.due_date || '9999'], ['minutes', L('需要时间', 'Time needed'), t => t.minutes]];
 function listRows() {
   const f = COLS.find(c => c[0] === sort[0])[2];
-  return filtered().filter(t => showDone || t.status !== 'done').sort((a, b) => { const x = f(a), y = f(b); return (typeof x === 'number' ? x - y : x.localeCompare(y, 'zh-CN')) * sort[1] || a.id - b.id; });
+  return filtered().filter(t => showDone || t.status !== 'done').sort((a, b) => { const x = f(a), y = f(b); return (typeof x === 'number' ? x - y : x.localeCompare(y, ZH ? 'zh-CN' : 'en-AU')) * sort[1] || a.id - b.id; });
 }
 function list() {
   const ts = listRows();
   return `<div class="panel"><table><tr>${COLS.map(([k, l]) => `<th ${sort[0] === k ? `aria-sort="${sort[1] > 0 ? 'ascending' : 'descending'}"` : ''}><button data-act="sort" data-k="${k}">${l}${sort[0] === k ? (sort[1] > 0 ? ' ↑' : ' ↓') : ''}</button></th>`).join('')}</tr>
-  ${ts.map(t => `<tr><td class="t"><button class="link" data-act="open" data-id="${t.id}">${esc(t.title)}</button></td><td>${taskCat(t)}</td>
-    <td><select data-status="${t.id}" aria-label="进展">${opts(STATUS, t.status)}</select></td><td class="num">${t.progress}%</td><td class="p${t.priority}">${label(PRIO, t.priority)}</td>
-    <td>${esc(name('depts', t.dept_id) || '—')}</td><td>${esc(name('people', t.owner_id) || '未分配')}</td><td>${t.start_date || '—'}</td>
-    <td>${t.due_date || '—'} ${isLate(t) ? dueText(t) : esc(t.due_time)}</td><td class="num">${t.hours}</td></tr>`).join('')}</table>${ts.length ? '' : '<p class="empty" style="padding:16px">没有符合条件的任务</p>'}</div>`;
+  ${ts.map(t => `<tr><td class="t"><button class="link" data-act="open" data-id="${t.id}">${esc(title(t))}</button></td><td>${taskCat(t)}</td><td>${esc(name('types', t.type_id) || '—')}</td>
+    <td><select data-status="${t.id}" aria-label="${L('进展', 'Status')}">${opts(STATUS, t.status)}</select></td><td class="num">${t.progress}%</td><td class="p${t.priority}">${label(PRIO, t.priority)}</td>
+    <td>${esc(who(t))}</td><td>${dueText(t)}</td><td class="num">${dur(t.minutes)}</td></tr>`).join('')}</table>${ts.length ? '' : `<p class="empty" style="padding:16px">${L('没有符合条件的任务', 'No matching tasks')}</p>`}</div>`;
 }
 function csv(file, data) {
   const cell = v => { v = String(v ?? ''); if (/^[=+\-@]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
@@ -174,130 +236,98 @@ function download(file, text, type) {
 }
 
 /* ---------- 日历 ---------- */
-function gridStart() { const f = new Date(month.getFullYear(), month.getMonth(), 1); return addDays(f, -((f.getDay() + 6) % 7)); }
-function gridDays() { const s = gridStart(), end = new Date(month.getFullYear(), month.getMonth() + 1, 0), out = []; for (let i = 0; i < 42 && (i % 7 || addDays(s, i) <= end); i++) out.push(addDays(s, i)); return out; }
+function gridDays() { const s = monday(new Date(month.getFullYear(), month.getMonth(), 1)), end = new Date(month.getFullYear(), month.getMonth() + 1, 0), out = []; for (let i = 0; i < 42 && (i % 7 || addDays(s, i) <= end); i++) out.push(addDays(s, i)); return out; }
 async function loadPlans() { const g = gridDays(); plans = await api('GET', `upcoming?from=${iso(g[0])}&to=${iso(g[g.length - 1])}`); }
-// 按当前筛选条件取尚未生成的固定工作
-function planRows(list) {
-  return list.map(p => ({ ...p, t: find('templates', p.template_id) })).filter(p => p.t && (!F.cat || String(p.t.category_id) === F.cat) && (!F.dept || String(p.t.dept_id) === F.dept)
-    && (!F.owner || String(p.t.owner_id ?? 'none') === F.owner || p.t.helpers.includes(Number(F.owner))) && (!F.prio || String(p.t.priority) === F.prio) && p.t.title.toLowerCase().includes(F.q.trim().toLowerCase()));
-}
+const planRows = ps => ps.map(p => ({ ...p, t: find('templates', p.template_id) })).filter(p => p.t && passes(p.t));
 function calendar() {
-  const ts = filtered(), ps = planRows(plans);
-  return `<p class="hint" style="margin-bottom:8px">按截止日期显示。虚线为尚未生成的固定工作。</p><div class="cal">${WEEK.map(w => `<div class="dow">周${w}</div>`).join('')}${gridDays().map(d => {
-    const k = iso(d);
-    return `<div class="${d.getMonth() !== month.getMonth() ? 'out' : ''} ${k === today() ? 'today' : ''}"><span class="d">${d.getDate()}${k === today() ? ' 今天' : ''}</span>
-    ${ts.filter(t => t.due_date === k).sort(byUrgency).map(t => `<button class="chip ${t.status === 'done' ? 'done' : ''}" data-act="open" data-id="${t.id}" title="${esc(t.title)}"><i class="sw" style="background:var(--c${find('categories', t.category_id)?.slot || 0})"></i><span>${esc((t.due_time ? t.due_time + ' ' : '') + t.title)}</span></button>`).join('')}
-    ${ps.filter(p => p.due_date === k).map(p => `<button class="chip plan" data-act="open-fixed" data-id="${p.t.id}" title="${esc(p.t.title)}"><span>${esc((p.t.due_time ? p.t.due_time + ' ' : '') + p.t.title)}</span></button>`).join('')}</div>`;
+  const ts = filtered(), ps = planRows(plans), time = t => t.due_time ? t.due_time + ' ' : '';
+  return `<p class="hint" style="margin-bottom:8px">${L('按截止日期显示。虚线是以后会自动添加的重复任务，灰底是假期或其他月份。', 'Shown on the due date. Dashed items are repeating tasks still to be added. Grey days are holidays or another month.')}</p><div class="cal">${WEEK.map(w => `<div class="dow">${w}</div>`).join('')}${gridDays().map(d => {
+    const k = iso(d), tm = termAt(k) || (d.getDay() === 1 && termAt(iso(addDays(d, 4)))), off = !termAt(k) && d.getDay() % 6;
+    return `<div class="${d.getMonth() !== month.getMonth() || off ? 'out' : ''} ${k === today() ? 'today' : ''}"><span class="d"><span>${d.getDate()}${k === today() ? L(' 今天', ' Today') : ''}</span>${tm && d.getDay() === 1 ? `<span>${L(`${termNo(tm)} 学期 ${weekNo(tm, iso(addDays(d, 4)))} 周`, `T${termNo(tm)} W${weekNo(tm, iso(addDays(d, 4)))}`)}</span>` : ''}</span>
+    ${ts.filter(t => t.due_date === k).sort(byUrgency).map(t => `<button class="chip ${t.status === 'done' ? 'done' : ''}" data-act="open" data-id="${t.id}" title="${esc(title(t))}"><i class="sw" style="background:var(--c${find('categories', t.category_id)?.slot || 0})"></i><span>${esc(time(t) + title(t))}</span></button>`).join('')}
+    ${ps.filter(p => p.due_date === k).map(p => `<button class="chip plan" data-act="open-fixed" data-id="${p.t.id}" title="${esc(title(p.t))}"><span>${esc(time(p.t) + title(p.t))}</span></button>`).join('')}</div>`;
   }).join('')}</div>`;
 }
 
-/* ---------- 固定工作 ---------- */
+/* ---------- 重复任务 ---------- */
 function ruleText(r) {
-  const d = r.day === -1 ? '最后一天' : r.day + ' 日';
-  const s = { daily: '每天', workday: '每个工作日', weekly: '每周' + r.weekdays.map(x => WEEK[x - 1]).join('、'), monthly: '每月' + d, quarterly: `每季度第 ${r.month} 个月${d}`, yearly: `每年 ${r.month} 月${d}` }[r.freq];
-  return s + ({ before: '，遇周末提前', after: '，遇周末顺延' }[r.weekend] || '');
+  const m = fmt({ month: 'long' }).format(new Date(2024, r.month - 1, 1)), days = r.weekdays.map(x => WEEK[x - 1]).join(L('、', ', '));
+  const d = r.day === -1 ? L('最后一天', 'last day') : L(`${r.day} 日`, `day ${r.day}`);
+  const s = { daily: FREQ[0][1], workday: FREQ[1][1], weekly: L(`每${days}`, `Every ${days}`), fortnightly: L(`每两周 ${days}`, `Every second ${days}`), monthly: L(`每月${d}`, `Monthly, ${d}`), yearly: L(`每年${m}${d}`, r.day === -1 ? `Last day of ${m}` : `${r.day} ${m} each year`) }[r.freq];
+  return s + (r.term_only ? L('，仅上学期间', ', term time only') : '') + ({ before: L('，遇周末提前', ', Friday if on a weekend'), after: L('，遇周末顺延', ', Monday if on a weekend') }[r.weekend] || '');
 }
 function fixed() {
-  if (!S.templates.length) return '<p class="empty">还没有固定工作。新建后，系统会按周期自动生成任务并提醒责任人。</p>';
-  return `<div class="panel"><table><tr><th>固定工作</th><th>分类</th><th>周期</th><th>时间</th><th>责任科室</th><th>责任人</th><th>提前生成</th><th>提醒</th><th></th></tr>
-  ${S.templates.map(t => `<tr class="${t.active ? '' : 'off'}"><td class="t"><button class="link" data-act="open-fixed" data-id="${t.id}">${esc(t.title)}</button></td><td>${taskCat(t)}</td><td>${ruleText(t.rule)}</td><td>${t.due_time || '全天'}</td>
-  <td>${esc(name('depts', t.dept_id) || '—')}</td><td>${esc(name('people', t.owner_id) || '未分配')}</td><td>${t.rule.lead_days ? t.rule.lead_days + ' 天' : '当天'}</td><td>${label(REMIND, t.remind_min)}</td>
-  <td><button data-act="toggle-fixed" data-id="${t.id}">${t.active ? '停用' : '启用'}</button></td></tr>`).join('')}</table></div>`;
-}
-
-/* ---------- 提醒 ---------- */
-function remind() {
-  const R = reminders(), sec = (h, ts, empty) => `<div class="group"><h3>${h} <span class="count">${ts.length}</span></h3>${ts.length ? `<div class="panel"><table>${ts.map(t => `<tr><td class="t"><button class="link" data-act="open" data-id="${t.id}">${esc(t.title)}</button></td><td>${taskCat(t)}</td><td>${esc(name('depts', t.dept_id) || '—')}</td><td>${esc(name('people', t.owner_id) || '未分配')}</td><td>${dueText(t)}</td><td><button data-act="finish" data-id="${t.id}">完成</button></td></tr>`).join('')}</table></div>` : `<p class="empty">${empty}</p>`}</div>`;
-  const p = 'Notification' in window ? Notification.permission : 'denied';
-  return `<p class="hint" style="margin-bottom:14px">${p === 'granted' ? '桌面通知已开启。' : p === 'denied' ? '浏览器未允许桌面通知，提醒只在本页面内显示。' : '桌面通知尚未开启。'}看板页面保持打开时才能弹出提醒。</p>
-    ${sec('已逾期', R.late, '没有逾期任务')}${sec('临近截止', R.near, '没有临近截止的任务')}${sec('待分配责任人', R.none, '所有任务都已分配')}`;
-}
-function checkReminders() {
-  let seen; try { seen = JSON.parse(localStorage.getItem('seen')) || {}; } catch { seen = {}; }
-  const n = new Date(), td = today(), fresh = [];
-  for (const t of S.tasks) {
-    if (t.status === 'done' || !t.due_date || t.remind_min < 0) continue;
-    if (me && String(t.owner_id) !== me && !t.helpers.includes(Number(me))) continue;
-    const ev = [];
-    if (isLate(t)) ev.push([`${t.id}|late|${td}`, '已逾期']);
-    else {
-      if (t.due_date === td) ev.push([`${t.id}|day|${td}`, '今天截止']);
-      if (n >= remindAt(t)) ev.push([`${t.id}|at|${t.due_date} ${t.due_time}|${t.remind_min}`, '即将到期']);
-    }
-    const news = ev.filter(e => !seen[e[0]]);
-    news.forEach(e => { seen[e[0]] = td; });
-    if (news.length) fresh.push([t, news[0][1]]);
-  }
-  const old = iso(addDays(n, -60));
-  for (const k in seen) if (seen[k] < old) delete seen[k];
-  localStorage.setItem('seen', JSON.stringify(seen));
-  if (!fresh.length) return;
-  const msgs = fresh.length > 3 ? [[null, `有 ${fresh.length} 项任务需要关注：${fresh.slice(0, 3).map(x => x[0].title).join('、')} 等`]] : fresh.map(([t, w]) => [t.id, `${w}：${t.title}${t.due_time ? '（' + t.due_time + '）' : ''}`]);
-  for (const [id, m] of msgs) {
-    toast(m, id);
-    if ('Notification' in window && Notification.permission === 'granted') { const x = new Notification('任务提醒', { body: m }); x.onclick = () => { window.focus(); view = 'remind'; render(); }; }
-  }
+  if (!S.templates.length) return `<p class="empty">${L('还没有重复任务。例如每天阅读、每周倒垃圾，建好后会自动出现在任务里。', 'No repeating tasks yet. Add things like daily reading or bin night and they’ll appear on their own.')}</p>`;
+  return `<div class="panel"><table><tr>${[L('任务', 'Task'), L('科目', 'Subject'), L('重复', 'Repeats'), L('时间', 'Time'), L('谁来做', 'Who'), L('需要时间', 'Time needed'), L('提醒', 'Reminder'), ''].map(h => `<th>${h}</th>`).join('')}</tr>
+  ${S.templates.map(t => `<tr class="${t.active ? '' : 'off'}"><td class="t"><button class="link" data-act="open-fixed" data-id="${t.id}">${esc(title(t))}</button></td><td>${taskCat(t)}</td><td>${ruleText(t.rule)}</td><td>${t.due_time || L('全天', 'Any time')}</td>
+  <td>${esc(who(t))}</td><td>${dur(t.minutes)}</td><td>${label(REMIND, t.remind_min)}</td>
+  <td><button data-act="toggle-fixed" data-id="${t.id}">${t.active ? L('暂停', 'Pause') : L('恢复', 'Resume')}</button></td></tr>`).join('')}</table></div>`;
 }
 
 /* ---------- 设置 ---------- */
+const termRow = (t = {}) => `<div class="item"><input type="date" value="${t.from || ''}" aria-label="${L('开学', 'First day')}"> – <input type="date" value="${t.to || ''}" aria-label="${L('放假前最后一天', 'Last day')}"><button type="button" class="plain" data-act="rm-item" aria-label="${L('删除', 'Remove')}">×</button></div>`;
 function settings() {
-  const box = (t, h, hint, item) => `<div class="panel"><h3>${h}</h3><p class="hint">${hint}</p><ul>${S[t].map(x => `<li>${item(x)}<button class="plain" data-act="rename" data-t="${t}" data-id="${x.id}">改名</button><button class="plain danger" data-act="del-ref" data-t="${t}" data-id="${x.id}">删除</button></li>`).join('')}</ul>
-    <form class="add" data-add="${t}"><input name="name" required maxlength="30" placeholder="新增${h}" aria-label="新增${h}">${t === 'people' ? `<select name="dept_id" aria-label="所属科室"><option value="">科室</option>${opts(refs('depts'))}</select>` : ''}<button>添加</button></form></div>`;
-  return `<div class="sets">${box('people', '人员', '停用后不再出现在分配名单中，历史统计保留。', p => `<span class="${p.active ? '' : 'off'}">${esc(p.name)}</span><select data-pdept="${p.id}" aria-label="${esc(p.name)}的科室"><option value="">未指定</option>${opts(refs('depts'), p.dept_id)}</select><button class="plain" data-act="toggle-person" data-id="${p.id}">${p.active ? '停用' : '启用'}</button>`)}
-    ${box('depts', '科室', '用于责任科室和统计。', d => `<span>${esc(d.name)}</span>`)}${box('categories', '分类', '前 8 个分类各有一种颜色，更多的显示为灰色。', catTag)}</div>`;
+  const rename = L('改名', 'Rename'), del = L('删除', 'Delete');
+  const box = (t, h, hint, item, add) => `<div class="panel"><h3>${h}</h3><p class="hint">${hint}</p><ul>${S[t].map(x => `<li>${item(x)}<button class="plain" data-act="rename" data-t="${t}" data-id="${x.id}">${rename}</button><button class="plain danger" data-act="del-ref" data-t="${t}" data-id="${x.id}">${del}</button></li>`).join('')}</ul>
+    <form class="add" data-add="${t}"><input name="name" required maxlength="30" placeholder="${add}" aria-label="${add}"><button>${L('添加', 'Add')}</button></form></div>`;
+  return `<div class="sets"><div class="panel"><h3>${L('学期日期', 'School terms')}</h3><p class="hint">${L('选州会填入 2027 年公立学校的日期。私立学校可能不同，请对照校历修改。北领地请自行填写。', 'Pick a state to fill in 2027 public school dates. Private schools can differ, so check your school calendar. For NT, enter the dates yourself.')}</p>
+    <form id="terms" style="margin-top:10px"><label class="field">${L('州或领地', 'State or territory')}<select name="state">${opts([['', L('自己填写', 'My own dates')], ...Object.keys(S.presets).map(k => [k, k])], S.state)}</select></label>
+    <div id="term-rows" style="margin:10px 0">${S.terms.map(termRow).join('')}</div><p class="err" role="alert"></p><div class="bar"><button type="button" data-act="add-term">${L('添加学期', 'Add a term')}</button><button class="primary">${L('保存学期', 'Save terms')}</button></div></form></div>
+    ${box('categories', L('科目', 'Subjects'), L('前 8 个科目各有一种颜色，更多的显示为灰色。', 'The first 8 subjects each get a colour. Extra ones are grey.'), catTag, L('新科目', 'New subject'))}
+    ${box('types', L('任务类型', 'Task types'), L('用来区分作业、测验、家务等。', 'Tells homework, tests, chores and so on apart.'), d => `<span>${esc(own(d, 'name'))}</span>`, L('新类型', 'New type'))}
+    ${box('people', L('家人', 'People'), L('新任务默认由列表中第一个人来做。', 'New tasks go to the first person in this list.'), p => `<span class="${p.active ? '' : 'off'}">${esc(own(p, 'name'))}</span><button class="plain" data-act="toggle-person" data-id="${p.id}">${p.active ? L('隐藏', 'Hide') : L('显示', 'Show')}</button>`, L('新成员', 'New person'))}</div>`;
 }
 
 /* ---------- 弹窗 ---------- */
+const defaultOwner = () => S.people.find(p => p.active)?.id ?? null;
+const leave = () => confirm(L('修改还没保存，确定关闭吗？', 'You have unsaved changes. Close anyway?'));
 function openDlg(html) { const d = $('#dlg'); d.innerHTML = html; dirty = false; if (!d.open) d.showModal(); d.scrollTop = 0; }
-function closeDlg(force) { if (!force && (dirty || $('#note')?.value.trim()) && !confirm('修改尚未保存，确定关闭吗？')) return; $('#dlg').close(); }
+function closeDlg(force) { if (!force && (dirty || $('#note')?.value.trim()) && !leave()) return; $('#dlg').close(); }
 const sel = (n, l, list, v, none) => `<label>${l}<select name="${n}">${none ? `<option value="">${none}</option>` : ''}${opts(list, v)}</select></label>`;
 const inp = (n, l, type, v, more = '') => `<label>${l}<input name="${n}" type="${type}" value="${esc(v)}" ${more}></label>`;
-const common = t => `<label class="field wide">标题<input name="title" required maxlength="200" value="${esc(t.title)}"></label>
-  <label class="field wide">说明<textarea name="descr" rows="2">${esc(t.descr)}</textarea></label>`;
-const helpers = t => `<div class="field wide"><span class="hint">协办人</span><div class="picks">${refs('people').concat(S.people.filter(p => !p.active && t.helpers.includes(p.id)).map(p => [p.id, p.name])).map(([id, n]) => `<label><input type="checkbox" name="helpers" value="${id}" ${t.helpers.includes(id) ? 'checked' : ''}>${esc(n)}</label>`).join('') || '请先在设置中添加人员'}</div></div>`;
-const item = (x = { text: '', done: false }) => `<div class="item"><input type="checkbox" ${x.done ? 'checked' : ''} aria-label="完成"><input type="text" value="${esc(x.text)}" placeholder="步骤内容" aria-label="步骤内容"><button type="button" class="plain" data-act="rm-item" aria-label="删除步骤">×</button></div>`;
+const common = t => `<label class="field wide">${L('要做什么', 'What needs doing?')}<input name="title" required maxlength="200" value="${esc(title(t))}"></label>
+  ${sel('category_id', L('科目', 'Subject'), refs('categories'), t.category_id, L('未分科目', 'No subject'))}${sel('type_id', L('类型', 'Type'), refs('types'), t.type_id, L('未分类型', 'No type'))}${sel('priority', L('优先级', 'Priority'), PRIO, t.priority)}`;
+const people = t => `${sel('owner_id', L('谁来做', 'Who'), refs('people', t.owner_id), t.owner_id, L('没定', 'Anyone'))}<div class="field two"><span>${L('谁帮忙', 'Helpers')}</span><div class="picks">${S.people.filter(p => p.active || t.helpers.includes(p.id)).map(p => `<label><input type="checkbox" name="helpers" value="${p.id}" ${t.helpers.includes(p.id) ? 'checked' : ''}>${esc(own(p, 'name'))}</label>`).join('')}</div></div>
+  <label class="field wide">${L('备注', 'Notes')}<textarea name="descr" rows="2">${esc(t.descr)}</textarea></label>`;
+const minutes = t => inp('minutes', L('需要多少分钟', 'Minutes needed'), 'number', t.minutes, 'min="0" max="6000" required');
+const step = (x = { text: '', zh: '', done: false }) => `<div class="item"><input type="checkbox" ${x.done ? 'checked' : ''} aria-label="${L('完成', 'Done')}"><input type="text" value="${esc((ZH && x.zh) || x.text)}" data-en="${esc(x.text)}" data-zh="${esc(x.zh)}" placeholder="${L('一个小步骤', 'One small step')}" aria-label="${L('步骤内容', 'Step')}"><button type="button" class="plain" data-act="rm-item" aria-label="${L('删除步骤', 'Remove step')}">×</button></div>`;
+const foot = (id, del) => `<p class="err" role="alert"></p><div class="foot">${id ? `<button type="button" class="plain danger" data-act="${del}">${L('删除', 'Delete')}</button>` : ''}<button type="button" data-act="close">${L('取消', 'Cancel')}</button><button class="primary">${L('保存', 'Save')}</button></div></form>`;
 
 function taskForm(t) {
   if (!t) return;
-  t = { title: '', descr: '', status: 'backlog', priority: 2, progress: 0, hours: 1, helpers: [], checklist: [], remind_min: 1440, start_date: today(), due_time: '', assigner_id: Number(me) || null, ...t };
-  openDlg(`<form data-form="tasks" data-id="${t.id || ''}"><h2>${t.id ? '任务详情' : '新建任务'}</h2>
+  t = { title: '', descr: '', status: 'todo', priority: 2, progress: 0, minutes: 30, owner_id: defaultOwner(), helpers: [], checklist: [], remind_min: 1440, start_date: today(), due_time: '', ...t };
+  openDlg(`<form data-form="tasks" data-id="${t.id || ''}"><h2>${t.id ? L('任务', 'Task') : L('新建任务', 'New task')}</h2>
   <div class="f">${common(t)}
-    ${sel('category_id', '分类', refs('categories'), t.category_id, '未分类')}${sel('status', '进展', STATUS, t.status)}${sel('priority', '优先级', PRIO, t.priority)}
-    ${sel('owner_id', '责任人', refs('people', t.owner_id), t.owner_id, '未分配')}${sel('dept_id', '责任科室', refs('depts'), t.dept_id, '未指定')}${sel('assigner_id', '交办人', refs('people', t.assigner_id), t.assigner_id, '未指定')}
-    ${helpers(t)}
-    ${inp('start_date', '开始日期', 'date', t.start_date)}${inp('due_date', '截止日期', 'date', t.due_date)}${inp('due_time', '截止时间（可不填）', 'time', t.due_time)}
-    ${sel('remind_min', '提醒', REMIND, t.remind_min)}${inp('hours', '工作量（小时）', 'number', t.hours, 'min="0" max="10000" step="0.5" required')}
-    <label>进度 <output>${t.progress}%</output><input name="progress" type="range" min="0" max="100" step="5" value="${t.progress}"></label>
-    ${t.status === 'done' ? inp('done_at', '完成时间', 'datetime-local', (t.done_at || '').slice(0, 16)) : ''}
-    <div class="field wide"><span class="hint">步骤清单</span><div id="items">${t.checklist.map(item).join('')}</div><button type="button" data-act="add-item" style="width:auto;justify-self:start">添加步骤</button></div>
+    ${inp('start_date', L('开始日期', 'Start'), 'date', t.start_date)}${inp('due_date', L('截止日期', 'Due date'), 'date', t.due_date)}${inp('due_time', L('时间（可不填）', 'Time (optional)'), 'time', t.due_time)}
+    ${minutes(t)}${sel('remind_min', L('提醒', 'Reminder'), REMIND, t.remind_min)}${sel('status', L('进展', 'Status'), STATUS, t.status)}
+    <label class="wide">${L('进度', 'Progress')} <output>${t.progress}%</output><input name="progress" type="range" min="0" max="100" step="5" value="${t.progress}"></label>
+    ${t.status === 'done' ? inp('done_at', L('完成时间', 'Finished at'), 'datetime-local', (t.done_at || '').slice(0, 16)) : ''}
+    <div class="field wide"><span>${L('分成小步骤', 'Break it into steps')}</span><div id="items">${t.checklist.map(step).join('')}</div><button type="button" data-act="add-item" style="width:auto;justify-self:start">${L('添加步骤', 'Add a step')}</button></div>
+    ${people(t)}
   </div>
-  ${t.id ? '<div><h3 style="font-size:15px">进展记录</h3><div class="add" style="margin-bottom:8px"><input id="note" placeholder="填写最新进展" aria-label="填写最新进展"><button type="button" data-act="add-note">记录</button></div><ul class="logs" id="logs"></ul></div>' : ''}
-  <p class="err" role="alert"></p>
-  <div class="foot">${t.id ? '<button type="button" class="plain danger" data-act="del-task">删除</button>' : ''}<button type="button" data-act="close">取消</button><button class="primary">保存</button></div></form>`);
+  ${t.id ? `<div><h3 style="font-size:15px">${L('进展记录', 'Progress notes')}</h3><div class="add" style="margin-bottom:8px"><input id="note" placeholder="${L('写下最新进展', 'How is it going?')}" aria-label="${L('写下最新进展', 'How is it going?')}"><button type="button" data-act="add-note">${L('记录', 'Add note')}</button></div><ul class="logs" id="logs"></ul></div>` : ''}${foot(t.id, 'del-task')}`);
   if (t.id) api('GET', `tasks/${t.id}/logs`).then(showLogs).catch(e => toast(e.message));
 }
-function showLogs(ls) { const u = $('#logs'); if (u) u.innerHTML = ls.map(l => `<li class="${l.kind === 'note' ? '' : 'event'}"><time>${esc(l.at.slice(0, 16).replace('T', ' '))}${l.actor ? ' ' + esc(l.actor) : ''}</time>${esc(l.text)}</li>`).join('') || '<li class="event">暂无记录</li>'; }
+function showLogs(ls) {
+  const text = l => l.kind === 'note' ? l.text : JSON.parse(l.text)[ZH ? 'zh' : 'en'], u = $('#logs');
+  if (u) u.innerHTML = ls.map(l => `<li class="${l.kind === 'note' ? '' : 'event'}"><time>${dShort(l.at.slice(0, 10))} ${l.at.slice(11, 16)}</time>${esc(text(l))}</li>`).join('') || `<li class="event">${L('还没有记录', 'No notes yet')}</li>`;
+}
 
 function fixedForm(t) {
-  t = { title: '', descr: '', priority: 2, hours: 1, helpers: [], remind_min: 1440, due_time: '', ...t };
-  const r = t.rule || { freq: 'weekly', weekdays: [1], day: 1, month: 1, weekend: 'none', lead_days: 3, start_date: today() };
-  openDlg(`<form data-form="templates" data-id="${t.id || ''}"><h2>${t.id ? '固定工作' : '新建固定工作'}</h2>
+  t = { title: '', descr: '', priority: 2, minutes: 20, owner_id: defaultOwner(), helpers: [], remind_min: 60, due_time: '', ...t };
+  const r = t.rule || { freq: 'weekly', weekdays: [1], day: 1, month: 1, weekend: 'none', lead_days: 0, start_date: today() }, months = [...Array(12)].map((_, i) => [i + 1, fmt({ month: 'long' }).format(new Date(2024, i, 1))]);
+  openDlg(`<form data-form="templates" data-id="${t.id || ''}"><h2>${t.id ? L('重复任务', 'Repeating task') : L('新建重复任务', 'New repeating task')}</h2>
   <div class="f">${common(t)}
-    ${sel('freq', '周期', FREQ, r.freq)}
-    <label data-for="quarterly">季度内第几个月<select name="qmonth">${opts([[1, '第 1 个月'], [2, '第 2 个月'], [3, '第 3 个月']], r.month)}</select></label>
-    <label data-for="yearly">月份<select name="ymonth">${opts([...Array(12)].map((_, i) => [i + 1, i + 1 + ' 月']), r.month)}</select></label>
-    <label data-for="monthly quarterly yearly">日期<select name="day">${opts([...Array(31)].map((_, i) => [i + 1, i + 1 + ' 日']).concat([[-1, '最后一天']]), r.day)}</select></label>
-    <div class="field wide" data-for="weekly"><span class="hint">星期</span><div class="picks">${WEEK.map((w, i) => `<label><input type="checkbox" name="weekdays" value="${i + 1}" ${r.weekdays.includes(i + 1) ? 'checked' : ''}>周${w}</label>`).join('')}</div></div>
-    ${inp('due_time', '时间（可不填）', 'time', t.due_time)}
-    <label data-for="monthly quarterly yearly">遇周末<select name="weekend">${opts([['none', '不调整'], ['before', '提前到周五'], ['after', '顺延到周一']], r.weekend)}</select></label>
-    ${inp('lead_days', '提前几天生成任务', 'number', r.lead_days, 'min="0" max="90" required')}
-    ${sel('remind_min', '提醒', REMIND, t.remind_min)}
-    ${inp('start_date', '开始执行', 'date', r.start_date)}${inp('end_date', '结束执行（可不填）', 'date', r.end_date)}
-    ${sel('category_id', '分类', refs('categories'), t.category_id, '未分类')}${sel('owner_id', '责任人', refs('people', t.owner_id), t.owner_id, '未分配')}${sel('dept_id', '责任科室', refs('depts'), t.dept_id, '未指定')}
-    ${sel('priority', '优先级', PRIO, t.priority)}${inp('hours', '每次工作量（小时）', 'number', t.hours, 'min="0" max="10000" step="0.5" required')}${helpers(t)}
-  </div><p class="hint">不识别法定节假日和调休。修改后只影响以后生成的任务。</p><p class="err" role="alert"></p>
-  <div class="foot">${t.id ? '<button type="button" class="plain danger" data-act="del-fixed">删除</button>' : ''}<button type="button" data-act="close">取消</button><button class="primary">保存</button></div></form>`);
+    ${sel('freq', L('多久一次', 'How often'), FREQ, r.freq)}
+    <label data-for="yearly">${L('月份', 'Month')}<select name="month">${opts(months, r.month)}</select></label>
+    <label data-for="monthly yearly">${L('日期', 'Day')}<select name="day">${opts([...Array(31)].map((_, i) => [i + 1, i + 1]).concat([[-1, L('最后一天', 'Last day')]]), r.day)}</select></label>
+    <label data-for="monthly yearly">${L('遇到周末', 'If it’s a weekend')}<select name="weekend">${opts([['none', L('不变', 'Keep the date')], ['before', L('提前到周五', 'Move to Friday')], ['after', L('顺延到周一', 'Move to Monday')]], r.weekend)}</select></label>
+    <div class="field two" data-for="weekly fortnightly"><span>${L('星期几', 'On these days')}</span><div class="picks">${WEEK.map((w, i) => `<label><input type="checkbox" name="weekdays" value="${i + 1}" ${r.weekdays.includes(i + 1) ? 'checked' : ''}>${w}</label>`).join('')}</div></div>
+    <div class="wide picks"><label><input type="checkbox" name="term_only" ${r.term_only ? 'checked' : ''}>${L('仅上学期间，放假时跳过', 'Term time only, skip the holidays')}</label></div>
+    ${inp('due_time', L('时间（可不填）', 'Time (optional)'), 'time', t.due_time)}${minutes(t)}${sel('remind_min', L('提醒', 'Reminder'), REMIND, t.remind_min)}
+    ${inp('lead_days', L('提前几天出现', 'Show how many days early'), 'number', r.lead_days, 'min="0" max="90" required')}${inp('start_date', L('从哪天开始', 'Starting from'), 'date', r.start_date)}${inp('end_date', L('到哪天结束（可不填）', 'Until (optional)'), 'date', r.end_date)}
+    ${people(t)}
+  </div><p class="hint">${L('每两周的任务从开始日期那一周算起。修改只影响以后添加的任务。', 'Fortnightly tasks count from the week of the start date. Changes only affect tasks added later.')}</p>${foot(t.id, 'del-fixed')}`);
   syncFreq();
 }
 function syncFreq() { const f = $('#dlg [name=freq]')?.value; document.querySelectorAll('#dlg [data-for]').forEach(e => { e.hidden = !e.dataset.for.split(' ').includes(f); }); }
@@ -306,45 +336,49 @@ function readForm(form) {
   const d = Object.fromEntries(new FormData(form)), many = n => [...form.querySelectorAll(`[name=${n}]:checked`)].map(x => Number(x.value));
   d.helpers = many('helpers').filter(x => String(x) !== d.owner_id);
   if (form.dataset.form === 'tasks') {
-    d.checklist = [...form.querySelectorAll('.item')].map(e => ({ text: e.children[1].value.trim(), done: e.children[0].checked })).filter(x => x.text);
+    d.checklist = [...form.querySelectorAll('.item')].map(e => {
+      const i = e.children[1], text = i.value.trim(), same = text === ((ZH && i.dataset.zh) || i.dataset.en);
+      return { text: same ? i.dataset.en : text, zh: same ? i.dataset.zh : '', done: e.children[0].checked };
+    }).filter(x => x.text);
     return d;
   }
-  d.rule = { freq: d.freq, weekdays: many('weekdays'), day: d.day, month: d.freq === 'quarterly' ? d.qmonth : d.ymonth, weekend: ['monthly', 'quarterly', 'yearly'].includes(d.freq) ? d.weekend : 'none', lead_days: d.lead_days, start_date: d.start_date, end_date: d.end_date };
+  d.rule = { freq: d.freq, weekdays: many('weekdays'), day: d.day, month: d.month, weekend: ['monthly', 'yearly'].includes(d.freq) ? d.weekend : 'none', term_only: 'term_only' in d, lead_days: d.lead_days, start_date: d.start_date, end_date: d.end_date };
   return d;
 }
 
 /* ---------- 事件 ---------- */
 const formId = () => $('#dlg form').dataset.id;
 const ACT = {
-  go: async e => { view = e.v; await loadView(); render(); $('#view').scrollTop = 0; },
+  lang: e => { if ((e.v === 'zh') === ZH) return; if ($('#dlg').open && dirty && !leave()) return; localStorage.setItem('lang', e.v); location.reload(); },
+  go: async e => { view = e.v; history.replaceState(null, '', '#' + view); await loadView(); render(); $('#view').scrollTop = 0; },
   open: e => taskForm(find('tasks', +e.id)),
   'new-task': () => taskForm({}),
-  'new-in': e => taskForm({ [groupBy]: groupBy === 'status' ? e.key : Number(e.key) || null, ...(groupBy === 'owner_id' && e.key ? { dept_id: find('people', +e.key).dept_id, status: 'todo' } : {}) }),
+  'new-in': e => taskForm({ [groupBy]: groupBy === 'status' ? e.key : Number(e.key) || null }),
   'more-done': () => { moreDone = true; renderView(); },
   'new-fixed': () => fixedForm({}),
   'open-fixed': e => fixedForm(find('templates', +e.id)),
   'toggle-fixed': e => act(() => api('PATCH', 'templates/' + e.id, { active: find('templates', +e.id).active ? 0 : 1 })),
-  finish: e => act(() => api('PATCH', 'tasks/' + e.id, { status: 'done' })),
-  mine: () => { F.owner = F.owner === me ? '' : me; render(); },
+  finish: async (e, el) => { if (el) launch(el); await act(() => api('PATCH', 'tasks/' + e.id, { status: 'done' })); },
   sort: e => { sort = [e.k, sort[0] === e.k ? -sort[1] : 1]; renderView(); },
   month: async e => { month = +e.n ? new Date(month.getFullYear(), month.getMonth() + +e.n, 1) : new Date(); await loadPlans(); render(); },
   notify: async () => { await Notification.requestPermission(); render(); },
   close: () => closeDlg(),
-  'add-item': () => { $('#items').insertAdjacentHTML('beforeend', item()); $('#items').lastElementChild.children[1].focus(); dirty = true; },
+  'add-item': () => { $('#items').insertAdjacentHTML('beforeend', step()); $('#items').lastElementChild.children[1].focus(); dirty = true; },
+  'add-term': () => $('#term-rows').insertAdjacentHTML('beforeend', termRow()),
   'rm-item': (_, el) => { el.parentElement.remove(); dirty = true; },
   'add-note': async () => { const i = $('#note'); if (!i.value.trim()) return i.focus(); showLogs(await api('POST', `tasks/${formId()}/logs`, { text: i.value })); i.value = ''; },
-  'del-task': async () => { if (confirm('删除这项任务及其进展记录？此操作不能撤销。') && await act(() => api('DELETE', 'tasks/' + formId()))) closeDlg(true); },
-  'del-fixed': async () => { if (confirm('删除这项固定工作？已生成的任务会保留。') && await act(() => api('DELETE', 'templates/' + formId()))) closeDlg(true); },
-  'clear-demo': () => { if (confirm('清空所有示例任务、固定工作和人员？您自己添加的内容会保留。')) act(() => api('POST', 'clear-demo')); },
-  rename: e => { const n = prompt('新名称', name(e.t, +e.id)); if (n?.trim()) act(() => api('PATCH', `${e.t}/${e.id}`, { name: n })); },
-  'del-ref': e => { if (confirm(`删除“${name(e.t, +e.id)}”？`)) act(() => api('DELETE', `${e.t}/${e.id}`)); },
+  'del-task': async () => { if (confirm(L('删除这个任务和它的记录？删除后不能恢复。', 'Delete this task and its notes? This can’t be undone.')) && await act(() => api('DELETE', 'tasks/' + formId()))) closeDlg(true); },
+  'del-fixed': async () => { if (confirm(L('删除这个重复任务？已经添加的任务会保留。', 'Delete this repeating task? Tasks already added will stay.')) && await act(() => api('DELETE', 'templates/' + formId()))) closeDlg(true); },
+  'clear-demo': () => { if (confirm(L('清空所有示例任务？你自己添加的会保留。', 'Clear all the sample tasks? Anything you added will stay.'))) act(() => api('POST', 'clear-demo')); },
+  rename: e => { const n = prompt(L('新名称', 'New name'), name(e.t, +e.id)); if (n?.trim()) act(() => api('PATCH', `${e.t}/${e.id}`, { name: n })); },
+  'del-ref': e => { const n = name(e.t, +e.id); if (confirm(L(`删除“${n}”？`, `Delete “${n}”?`))) act(() => api('DELETE', `${e.t}/${e.id}`)); },
   'toggle-person': e => act(() => api('PATCH', 'people/' + e.id, { active: find('people', +e.id).active ? 0 : 1 })),
   'report-move': async e => { Report.offset = +e.n ? Report.offset + +e.n : 0; await Report.load(); render(); },
   'report-copy': () => Report.copy(),
   'report-save': () => Report.save(),
   'stats-csv': () => Stats.csv(),
-  'list-csv': () => csv('任务清单_' + today(), [['任务', '说明', '分类', '进展', '进度', '优先级', '责任科室', '责任人', '协办人', '开始', '截止', '工时', '完成时间'],
-    ...listRows().map(t => [t.title, t.descr, name('categories', t.category_id), label(STATUS, t.status), t.progress + '%', label(PRIO, t.priority), name('depts', t.dept_id), name('people', t.owner_id), t.helpers.map(h => name('people', h)).join('、'), t.start_date, t.due_date && `${t.due_date} ${t.due_time}`.trim(), t.hours, t.done_at?.slice(0, 16).replace('T', ' ')])]),
+  'list-csv': () => csv(`${L('任务', 'tasks')}_${today()}`, [[...COLS.map(c => c[1]), L('备注', 'Notes'), L('完成时间', 'Finished at')],
+    ...listRows().map(t => [title(t), name('categories', t.category_id), name('types', t.type_id), label(STATUS, t.status), t.progress + '%', label(PRIO, t.priority), who(t), t.due_date && `${t.due_date} ${t.due_time}`.trim(), dur(t.minutes), t.descr, t.done_at?.slice(0, 16).replace('T', ' ')])]),
 };
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]');
@@ -354,6 +388,12 @@ document.addEventListener('click', async e => {
 document.addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
+  if (f.id === 'terms') {
+    const terms = [...f.querySelectorAll('.item')].map(r => ({ from: r.children[0].value, to: r.children[1].value }));
+    try { await api('POST', 'terms', { state: f.elements.state.value, terms }); } catch (x) { f.querySelector('.err').textContent = x.message; return; }
+    if (await act(async () => {})) toast(L('学期已保存', 'Terms saved'));
+    return;
+  }
   if (f.dataset.add) { const t = f.dataset.add; if (await act(() => api('POST', t, Object.fromEntries(new FormData(f))))) $(`[data-add=${t}] input`).focus(); return; }
   const { form, id } = f.dataset, btn = f.querySelector('.foot .primary');
   btn.disabled = true;
@@ -376,10 +416,8 @@ document.addEventListener('change', e => {
   else if ('report' in d) { Report.type = t.value; Report.offset = 0; Report.load().then(render).catch(x => toast(x.message)); }
   else if (d.stat) { Stats.change(d.stat, t.value); render(); }
   else if (d.status) act(() => api('PATCH', 'tasks/' + d.status, { status: t.value }));
-  else if (d.pdept) act(() => api('PATCH', 'people/' + d.pdept, { dept_id: t.value }));
-  else if (t.id === 'me') { me = t.value; localStorage.setItem('me', me); F.owner = ''; render(); }
+  else if (t.name === 'state') { if (t.value) $('#term-rows').innerHTML = S.presets[t.value].map(termRow).join(''); }
   else if (t.name === 'freq') syncFreq();
-  else if (t.name === 'owner_id' && t.value) { const p = find('people', +t.value); if (p.dept_id) t.form.elements.dept_id.value = p.dept_id; const s = t.form.elements.status; if (s?.value === 'backlog') s.value = 'todo'; }
 });
 document.addEventListener('keydown', e => { if (e.target.id === 'note' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); ACT['add-note']().catch(x => toast(x.message)); } });
 // 浏览器会让连按的 Esc 跳过 cancel 直接关闭弹窗，所以在按键时就接管
@@ -393,9 +431,7 @@ document.addEventListener('drop', e => {
   const c = e.target.closest?.('.col'); if (!c || !dragId) return;
   e.preventDefault();
   const id = dragId, key = c.dataset.key; dragId = null;
-  if (String(find('tasks', id)[groupBy] ?? '') === key) return;
-  const dept = groupBy === 'owner_id' && find('people', Number(key))?.dept_id;
-  act(() => api('PATCH', 'tasks/' + id, { [groupBy]: key, ...(dept ? { dept_id: dept } : {}) }));
+  if (String(find('tasks', id)[groupBy] ?? '') !== key) act(() => api('PATCH', 'tasks/' + id, { [groupBy]: key }));
 });
 document.addEventListener('pointermove', e => {
   const t = e.target.closest?.('[data-tip]'), tip = $('#tip'); tip.hidden = !t; if (!t) return;
@@ -405,7 +441,8 @@ document.addEventListener('pointermove', e => {
 
 async function refresh() {
   try { await load(); } catch (e) { if (!S) $('#view').innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
-  const busy = dragId || ['SELECT', 'INPUT'].includes(document.activeElement?.tagName) && !$('#dlg').open;
+  // 正在填写设置时不重画，避免冲掉没保存的内容
+  const busy = dragId || view === 'settings' && $('#view').innerHTML || ['SELECT', 'INPUT'].includes(document.activeElement?.tagName) && !$('#dlg').open;
   if (!busy) render();
   checkReminders();
 }

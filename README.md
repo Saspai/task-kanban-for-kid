@@ -1,107 +1,71 @@
-# 任务看板
+# Y7 Planner / 七年级任务本
 
-给党政工团综合事务用的本地任务管理看板：任务分类、分配到人和科室、跟踪进展、固定工作自动提醒、按人按时间统计工作量。
+A task planner for a Year 7 student in Australia. It covers homework, assignments, tests, chores and activities, in English and Chinese. It runs on one computer, keeps its data there, and needs only Python.
 
-单人单机使用，只依赖 Python 标准库，不需要安装其他组件，运行时不联网，数据保存在本机。
+给澳洲 Year 7 学生用的任务管理，涵盖作业、大作业、测验、家务和活动，中英文可随时切换。单机运行，数据只存在本机，只需要 Python。
 
-![看板](docs/board.jpg)
+![Today](docs/today-en.jpg)
+![看板](docs/board-zh.jpg)
 
-![统计](docs/stats.jpg)
+## Start / 启动
 
-截图中的人员和任务均为虚构的示例数据。
+- **macOS**: double-click `Start Y7 Planner.command`. / 双击 `Start Y7 Planner.command`。
+- **Any system / 其他系统**: run `python3 server.py` (Python 3.9+), then open http://localhost:8766
 
-## 功能
-
-- **看板**：待分配、待开始、进行中、待审核、已完成五列，拖动卡片改进展。也可按分类、责任科室、责任人、优先级分列，拖动即重新分配。
-- **任务**：分类（党建、行政、工会、共青团、业务、其他，可增改）、责任科室、责任人、协办人、交办人、起止时间、优先级、进度、工作量、步骤清单、进展记录。
-- **固定工作**：按每天、工作日、每周、每月、每季度、每年重复，可提前若干天自动生成任务，遇周末可提前或顺延。
-- **提醒**：集中列出已逾期、临近截止、待分配的任务，支持页面内提醒和浏览器桌面通知。
-- **周报月报**：按周或按月列出本期已完成、本期要做完、下期要做的任务（含尚未生成的固定工作），可按人员、科室、分类筛选，可复制文字或下载文本。
-- **统计**：每人工作量、每人各时段工作量、趋势、科室和分类对比、按时完成率，可按工时或件数，可导出 CSV。
-- **列表和日历**：列表可排序、导出；日历可预览尚未生成的固定工作。
-- 支持深色模式和窄屏。
-
-## Windows 直接运行
-
-不需要安装 Python。到 [Releases](https://github.com/Saspai/task-kanban/releases/latest) 下载 `TaskKanban.exe`，双击即可，浏览器会自动打开看板。关闭弹出的黑色窗口即停止服务。
-
-- 程序没有数字签名，首次运行 Windows 可能提示“已保护你的电脑”，点“更多信息”→“仍要运行”。
-- 数据保存在 `%LOCALAPPDATA%\TaskKanban\data`，移动或替换 exe 不影响数据。
-- 更新时关闭旧程序，用新的 exe 替换即可。
-
-## 快速开始
-
-需要 Python 3.9 或以上、Git。
+Switch language at the bottom left, or open `/?lang=en` or `/?lang=zh`. Close the terminal window to stop.
+左下角切换语言，也可直接打开 `/?lang=en` 或 `/?lang=zh`。关闭终端窗口即停止。
 
 ```bash
-git clone https://github.com/Saspai/task-kanban.git
-cd task-kanban
+git clone https://github.com/Saspai/task-kanban-for-kid.git
+cd task-kanban-for-kid
 python3 server.py
 ```
 
-浏览器打开 http://localhost:8765 。按 `Ctrl+C` 停止。
+The planner starts with sample tasks. Choose your state in Settings, then clear the samples.
+首次启动带有示例任务。先在“设置”里选所在的州，再清空示例。
 
-macOS 也可以双击 `启动看板.command`，会自动打开浏览器。Windows 也可以用 `py server.py` 启动。
+## For AI assistants / 给 AI 助手的部署说明
 
-首次启动会写入虚构的示例数据，点页面上方“清空示例数据”即可删除，然后到“设置”中录入自己的科室和人员。
+1. Check that `python3 --version` is 3.9 or later (`py --version` on Windows). There is nothing to install: no pip packages, Node.js, Docker or separate database. / 确认 Python 不低于 3.9，不需要安装其他组件。
+2. Clone the repository as above and run `python3 -m unittest`. It should end with `OK`; tests use a temporary folder. / 克隆后运行测试，应显示 `OK`，不影响正式数据。
+3. Run `python3 server.py` in the background or its own terminal. It does not exit by itself. / 在后台或单独终端启动，这是常驻进程。
+4. Check that `curl -s http://localhost:8766/api/state` returns JSON containing `tasks` and `terms`. / 确认该地址返回含 `tasks` 和 `terms` 的 JSON。
+5. Tell the user the address, how to stop and restart it, where the data is, and how to set the state and clear the samples. / 告诉用户访问地址、启停方法、数据位置，以及如何选州和清空示例。
 
-## 给 AI 助手的本地部署说明
+- If the port is in use, the planner may already be running. Open the address first, or set `PORT`. Do not kill unknown processes. / 端口被占用时先打开网址确认，或换 `PORT`，不要结束不明进程。
+- Do not expose it to a network. It has no login and only accepts `localhost` or `127.0.0.1`. / 不要暴露到局域网或公网。
+- Never delete, overwrite or commit `data/`. It holds the family's own data. / 不要删除、覆盖或提交 `data/`。
 
-如果用户让你部署本项目，请按以下步骤执行。
+## What it does / 功能
 
-1. **检查环境**：`python3 --version` 应不低于 3.9（Windows 用 `py --version`）。没有 `requirements.txt`，不需要 `pip install`、Node.js、Docker 或单独的数据库。
-2. **获取代码**：`git clone https://github.com/Saspai/task-kanban.git && cd task-kanban`
-3. **运行测试**：`python3 -m unittest`，应显示 `OK`。测试使用临时目录，不影响正式数据。
-4. **启动服务**：`python3 server.py`。这是常驻进程，请放到后台或单独的终端运行，不要等待它退出。
-5. **验证**：`curl -s http://localhost:8765/api/state` 应返回含 `tasks`、`people`、`depts`、`categories`、`templates` 的 JSON。
-6. **告诉用户**：访问地址、如何停止和再次启动、数据所在位置，以及如何清空示例数据。
-
-可选的环境变量：
-
-| 变量 | 默认值 | 用途 |
+| | English | 中文 |
 |---|---|---|
-| `PORT` | `8765` | 服务端口 |
-| `TASKS_DATA` | 项目下的 `data/`（exe 版见上文） | 数据目录 |
+| Today / 今天 | Overdue, due today, next 7 days, and tasks for a parent to check. A rocket flies to the moon as the day’s tasks get done, with a countdown to the next term or holidays | 逾期、今天、接下来 7 天、等家长检查；完成当天任务时小火箭飞向月亮，并显示开学或放假倒计时 |
+| Board, List, Calendar / 看板、列表、日历 | Drag cards between Later, To do, Doing, To check and Done | 在以后做、要做、正在做、待检查、已完成之间拖动 |
+| Repeating / 重复任务 | Daily, weekly, fortnightly, monthly or yearly, with a “term time only” option | 每天、每周、每两周、每月、每年，可选“仅上学期间” |
+| Review / 小结 | Weekly or monthly summary to copy or download | 每周、每月小结，可复制或下载 |
+| Stats / 统计 | Time and tasks by subject and period | 各科目、各时段的时长和件数 |
+| Settings / 设置 | School terms, subjects, task types, people | 学期、科目、类型、家人 |
 
-例如 `PORT=9000 python3 server.py`。
+## Good to know / 说明
 
-常见问题：
+- Term dates are the 2027 public school dates published by each state, checked on 26 December 2026. The default is NSW. Private schools can differ. NT and later years must be entered in Settings.
+  学期日期为各州公布的 2027 年公立学校日期（2026-12-26 查询），默认 NSW。私立学校可能不同；北领地和以后的年份请在设置中填写。
+- Public holidays are not recognised. / 不识别公众假期。
+- Your own text shows as you typed it in both languages; only the built-in content is translated. / 自己输入的内容在两种语言下都按原文显示，只有预置内容有译文。
+- Stats use the time each task is expected to need, not a timer. / 统计用的是任务预计时长，不是实际计时。
+- Reminders appear only while the page is open. / 页面打开时才会提醒。
+- There is no login, so anyone using this computer can open it. It only accepts connections from this computer. / 没有登录，能用这台电脑的人都能打开；只接受本机访问。
 
-- **提示端口已被占用**：看板可能已在运行，先打开 http://localhost:8765 确认；否则换一个 `PORT`。不要直接结束不明进程。
-- **返回 403“仅限本机访问”**：只接受以 `localhost` 或 `127.0.0.1` 访问，这是有意的限制。
-- **Windows 输出中文报错**：先设置环境变量 `PYTHONUTF8=1` 再启动。
+## Data / 数据
 
-注意事项：
+`data/tasks.db`, with a daily backup in `data/backups/` (last 14 kept). To restore, stop the planner and replace `tasks.db` with a backup.
+每天自动备份到 `data/backups/`，保留 14 份。恢复时先停止程序，再用备份替换 `tasks.db`。
 
-- **不要把服务暴露到局域网或公网**。程序没有登录和权限控制，只监听 `127.0.0.1`。
-- **不要删除、覆盖或提交 `data/`**，里面是用户的真实数据，已在 `.gitignore` 中排除。
-- 更新版本时先停止服务，再执行 `git pull`，然后重新启动。
+`PORT` and `TASKS_DATA` environment variables change the port and data folder. / 环境变量 `PORT`、`TASKS_DATA` 可改端口和数据目录。
 
-## 数据与备份
+## Code / 代码
 
-- 数据库：`data/tasks.db`（SQLite）
-- 自动备份：`data/backups/`，服务运行期间每天一份，保留最近 14 份
-- 恢复：停止服务，用备份文件替换 `data/tasks.db`，再启动
+`server.py` service and storage · `recur.py` repeat rules · `seed.py` subjects, term dates, sample tasks · `static/i18n.js` language · `static/app.js`, `stats.js`, `report.js` screens · `test_app.py` tests (`python3 -m unittest`)
 
-## 规则说明
-
-- 工作量计入责任人，协办只统计件数，避免重复计算。
-- 周报月报以该期结束时的情况为准：之后才完成的任务，在该期仍列为未完成。周一为一周的第一天。
-- 按时率以截止日期当天结束为准。
-- 服务停止期间错过的固定工作，下次启动时只补最近一次。
-- 修改固定工作的周期后，从当天起按新周期生成；已生成的任务保留，不需要的请自行删除。
-- 改过名称的示例人员、任务和固定工作视为自己的数据，“清空示例数据”时会保留。
-- 不识别法定节假日和调休。
-- 服务运行且看板页面打开时才会弹出提醒。
-
-## 代码结构
-
-| 文件 | 内容 |
-|---|---|
-| `server.py` | 本地 HTTP 服务、接口、数据存储、备份 |
-| `recur.py` | 固定工作的周期规则 |
-| `static/app.js` | 看板、列表、日历、提醒、设置等界面 |
-| `static/stats.js` | 工作量统计 |
-| `static/report.js` | 周报月报 |
-| `test_app.py` | 自动测试 |
-| `.github/workflows/windows.yml` | 在 Windows 上测试、打包 exe；推送 `v*` 标签时发布 |
+Based on / 改自 [Saspai/task-kanban](https://github.com/Saspai/task-kanban)

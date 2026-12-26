@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""任务看板本地服务。只用 Python 标准库；数据存于 data/tasks.db。"""
+"""Y7 Planner 本地服务。只用 Python 标准库；数据存于 data/tasks.db。
+
+文字字段以英文或用户输入为准，*_zh 是预置内容的中文译文；用户改写后译文清空。
+"""
 import http.client
 import json
 import os
@@ -14,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import recur
+import seed as sample
 
 PACKED = getattr(sys, "frozen", False)  # 打包成 exe 运行
 ROOT = sys._MEIPASS if PACKED else os.path.dirname(os.path.abspath(__file__))
@@ -22,46 +26,73 @@ ROOT = sys._MEIPASS if PACKED else os.path.dirname(os.path.abspath(__file__))
 def data_dir():
     """exe 可能被移动或替换，数据放在用户目录；源码运行时放在项目下。"""
     if PACKED:
-        return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "TaskKanban", "data")
+        return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Y7Planner", "data")
     return os.path.join(ROOT, "data")
 
 
 DATA = os.environ.get("TASKS_DATA") or data_dir()
 DB = os.path.join(DATA, "tasks.db")
-PORT = int(os.environ.get("PORT") or 8765)
+PORT = int(os.environ.get("PORT") or 8766)
 LOCK = threading.RLock()
 STATUSES = ["backlog", "todo", "doing", "review", "done"]
-STATUS_NAMES = dict(zip(STATUSES, ["待分配", "待开始", "进行中", "待审核", "已完成"]))
+STATUS_NAMES = dict(zip(STATUSES, [("Later", "以后做"), ("To do", "要做"), ("Doing", "正在做"), ("To check", "待检查"), ("Done", "已完成")]))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS depts(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
-CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, slot INTEGER);
-CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT NOT NULL, dept_id INTEGER,
-  active INTEGER NOT NULL DEFAULT 1, demo INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS templates(id INTEGER PRIMARY KEY, title TEXT NOT NULL, descr TEXT DEFAULT '',
-  category_id INTEGER, dept_id INTEGER, owner_id INTEGER, helpers TEXT DEFAULT '[]', priority INTEGER DEFAULT 2,
-  hours REAL DEFAULT 1, due_time TEXT DEFAULT '', remind_min INTEGER DEFAULT 1440, rule TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS types(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, name_zh TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, name_zh TEXT DEFAULT '', slot INTEGER);
+CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT NOT NULL, name_zh TEXT DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS templates(id INTEGER PRIMARY KEY, title TEXT NOT NULL, title_zh TEXT DEFAULT '', descr TEXT DEFAULT '',
+  category_id INTEGER, type_id INTEGER, owner_id INTEGER, helpers TEXT DEFAULT '[]', priority INTEGER DEFAULT 2,
+  minutes INTEGER DEFAULT 30, due_time TEXT DEFAULT '', remind_min INTEGER DEFAULT 1440, rule TEXT NOT NULL,
   last_occ TEXT, active INTEGER NOT NULL DEFAULT 1, demo INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, descr TEXT DEFAULT '',
-  category_id INTEGER, dept_id INTEGER, owner_id INTEGER, assigner_id INTEGER, helpers TEXT DEFAULT '[]',
-  status TEXT NOT NULL DEFAULT 'backlog', priority INTEGER DEFAULT 2, progress INTEGER DEFAULT 0,
-  hours REAL DEFAULT 1, start_date TEXT, due_date TEXT, due_time TEXT DEFAULT '', remind_min INTEGER DEFAULT 1440,
+CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, title_zh TEXT DEFAULT '', descr TEXT DEFAULT '',
+  category_id INTEGER, type_id INTEGER, owner_id INTEGER, helpers TEXT DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'todo', priority INTEGER DEFAULT 2, progress INTEGER DEFAULT 0,
+  minutes INTEGER DEFAULT 30, start_date TEXT, due_date TEXT, due_time TEXT DEFAULT '', remind_min INTEGER DEFAULT 1440,
   checklist TEXT DEFAULT '[]', done_at TEXT, created_at TEXT NOT NULL,
   template_id INTEGER, occ TEXT, demo INTEGER NOT NULL DEFAULT 0, UNIQUE(template_id, occ));
 CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, at TEXT NOT NULL,
-  actor TEXT DEFAULT '', kind TEXT NOT NULL, text TEXT NOT NULL);
+  kind TEXT NOT NULL, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS logs_task ON logs(task_id);
 """
 JSON_COLS = {"helpers", "checklist", "rule"}
 FIELDS = {
-    "depts": {"name"},
+    "types": {"name"},
     "categories": {"name"},
-    "people": {"name", "dept_id", "active"},
-    "templates": {"title", "descr", "category_id", "dept_id", "owner_id", "helpers", "priority", "hours",
+    "people": {"name", "active"},
+    "templates": {"title", "descr", "category_id", "type_id", "owner_id", "helpers", "priority", "minutes",
                   "due_time", "remind_min", "rule", "active"},
-    "tasks": {"title", "descr", "category_id", "dept_id", "owner_id", "assigner_id", "helpers", "status", "priority",
-              "progress", "hours", "start_date", "due_date", "due_time", "remind_min", "checklist", "done_at"},
+    "tasks": {"title", "descr", "category_id", "type_id", "owner_id", "helpers", "status", "priority", "progress",
+              "minutes", "start_date", "due_date", "due_time", "remind_min", "checklist", "done_at"},
+}
+# 错误提示的英文版；键必须与 Bad(...) 中的文字一致
+ERR_EN = {
+    "名称不能为空": "Please enter a name",
+    "开始日期不能晚于截止日期": "The start date can't be after the due date",
+    "完成时间格式不正确": "The finish time isn't valid",
+    "时间格式不正确": "The time isn't valid",
+    "未知状态": "Unknown status",
+    "时长需在 0 到 6000 分钟之间": "Time needed must be between 0 and 6000 minutes",
+    "数据格式不正确": "Something in the form isn't valid",
+    "日期格式不正确": "The date isn't valid",
+    "周期规则不完整": "The repeat rule isn't complete",
+    "未知周期": "Unknown repeat option",
+    "请至少选择一个星期几": "Pick at least one day of the week",
+    "日期超出范围": "The date is out of range",
+    "周末规则不正确": "The weekend option isn't valid",
+    "开始日期不能晚于结束日期": "The start date can't be after the end date",
+    "记录不存在，可能已被删除": "This item no longer exists",
+    "所选人员、科目或类型不存在，可能已被删除": "That person, subject or type no longer exists",
+    "仍有任务在使用，不能删除": "Tasks still use this, so it can't be deleted",
+    "时间范围过长": "The date range is too long",
+    "请填写进展内容": "Write a note first",
+    "学期需按先后顺序填写，且不能重叠": "Terms must be in order and can't overlap",
+    "未知操作": "Unknown action",
+    "名称已存在": "That name is already used",
+    "请求格式不正确": "The request isn't valid",
+    "仅限本机访问": "This planner only works on this computer",
 }
 
 
@@ -113,21 +144,21 @@ def check(table, d):
     if "status" in d and d["status"] not in STATUSES:
         raise Bad("未知状态")
     try:
-        for k in ("category_id", "dept_id", "owner_id", "assigner_id"):
+        for k in ("category_id", "type_id", "owner_id"):
             if k in d:
                 d[k] = int(d[k]) if d[k] else None
         for k, lo, hi in (("priority", 1, 4), ("progress", 0, 100), ("remind_min", -1, 525600), ("active", 0, 1)):
             if k in d:
                 d[k] = max(lo, min(hi, int(d[k])))
-        if "hours" in d:
-            d["hours"] = float(d["hours"] or 0)
-            if not 0 <= d["hours"] <= 10000:
-                raise Bad("工时需在 0 到 10000 之间")
+        if "minutes" in d:
+            d["minutes"] = int(d["minutes"] or 0)
+            if not 0 <= d["minutes"] <= 6000:
+                raise Bad("时长需在 0 到 6000 分钟之间")
         if "helpers" in d:
             d["helpers"] = sorted({int(x) for x in d["helpers"]})
         if "checklist" in d:
-            d["checklist"] = [{"text": str(x["text"]), "done": bool(x["done"])} for x in d["checklist"]]
-    except (ValueError, TypeError, KeyError):
+            d["checklist"] = [{"text": str(x["text"]), "zh": str(x.get("zh") or ""), "done": bool(x["done"])} for x in d["checklist"]]
+    except (ValueError, TypeError, KeyError, AttributeError):
         raise Bad("数据格式不正确")
     if "rule" in d:
         d["rule"] = check_rule(d["rule"])
@@ -148,12 +179,13 @@ def check_rule(r):
         out = {"freq": r["freq"], "weekdays": sorted({int(x) for x in r.get("weekdays") or []}),
                "day": int(r.get("day") or 1), "month": int(r.get("month") or 1),
                "weekend": r.get("weekend") or "none", "lead_days": max(0, min(90, int(r.get("lead_days") or 0))),
+               "term_only": bool(r.get("term_only")),
                "start_date": _date(r.get("start_date")), "end_date": _date(r.get("end_date"))}
     except (KeyError, TypeError, ValueError, AttributeError):
         raise Bad("周期规则不完整")
-    if out["freq"] not in ("daily", "workday", "weekly", "monthly", "quarterly", "yearly"):
+    if out["freq"] not in ("daily", "workday", "weekly", "fortnightly", "monthly", "yearly"):
         raise Bad("未知周期")
-    if out["freq"] == "weekly" and not (out["weekdays"] and all(1 <= x <= 7 for x in out["weekdays"])):
+    if out["freq"] in ("weekly", "fortnightly") and not (out["weekdays"] and all(1 <= x <= 7 for x in out["weekdays"])):
         raise Bad("请至少选择一个星期几")
     if not (out["day"] == -1 or 1 <= out["day"] <= 31) or not 1 <= out["month"] <= 12:
         raise Bad("日期超出范围")
@@ -174,8 +206,31 @@ def insert(c, table, d):
     return cur.lastrowid
 
 
-def log(c, tid, actor, kind, text, at=None):
-    c.execute("INSERT INTO logs(task_id,at,actor,kind,text) VALUES(?,?,?,?,?)", (tid, at or now(), actor, kind, text))
+def note(c, tid, text):
+    c.execute("INSERT INTO logs(task_id,at,kind,text) VALUES(?,?,'note',?)", (tid, now(), text))
+
+
+def event(c, tid, en, zh):
+    """自动记录存成中英两份，界面按语言显示。"""
+    c.execute("INSERT INTO logs(task_id,at,kind,text) VALUES(?,?,'event',?)",
+              (tid, now(), json.dumps({"en": en, "zh": zh}, ensure_ascii=False)))
+
+
+def get_terms(c):
+    r = c.execute("SELECT value FROM meta WHERE key='terms'").fetchone()
+    return json.loads(r["value"]) if r else {"state": "", "terms": []}
+
+
+def set_terms(c, body):
+    try:
+        terms = [{"from": _date(t["from"]), "to": _date(t["to"])} for t in body["terms"] if t["from"] or t["to"]]
+    except (KeyError, TypeError):
+        raise Bad("数据格式不正确")
+    flat = [d for t in terms for d in (t["from"], t["to"])]
+    if None in flat or flat != sorted(flat) or any(a["to"] == b["from"] for a, b in zip(terms, terms[1:])):
+        raise Bad("学期需按先后顺序填写，且不能重叠")
+    v = json.dumps({"state": str(body.get("state") or "")[:10], "terms": terms})
+    c.execute("INSERT INTO meta VALUES('terms',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (v,))
 
 
 def get(c, table, i):
@@ -186,28 +241,25 @@ def get(c, table, i):
 
 
 def check_refs(c, d, old=None):
-    """新指定的人员、科室、分类必须存在。"""
+    """新指定的人员、科目、类型必须存在。"""
     old = old or {}
-    want = [(t, d[k]) for k, t in (("category_id", "categories"), ("dept_id", "depts"), ("owner_id", "people"),
-                                   ("assigner_id", "people")) if d.get(k) and d[k] != old.get(k)]
+    want = [(t, d[k]) for k, t in (("category_id", "categories"), ("type_id", "types"), ("owner_id", "people")) if d.get(k) and d[k] != old.get(k)]
     want += [("people", h) for h in d.get("helpers") or [] if h not in (old.get("helpers") or [])]
     for table, i in want:
         if not c.execute("SELECT 1 FROM %s WHERE id=?" % table, (i,)).fetchone():
-            raise Bad("所选人员、科室或分类不存在，可能已被删除")
+            raise Bad("所选人员、科目或类型不存在，可能已被删除")
 
 
 def schedule(r):
     """决定落在哪些日子的规则部分；提前天数、周末调整和结束日期不影响原定日。"""
-    return [r.get(k) for k in ("freq", "weekdays", "day", "month", "start_date")]
+    return [r.get(k) for k in ("freq", "weekdays", "day", "month", "start_date", "term_only")]
 
 
 def normalize(d, old=None):
-    """状态、责任人、进度、完成时间保持一致。"""
-    cur = dict(old or {"status": "backlog", "owner_id": None, "progress": 0, "done_at": None})
+    """状态、进度、完成时间保持一致。"""
+    cur = dict(old or {"status": "todo", "progress": 0, "done_at": None})
     was = cur["status"]
     cur.update(d)
-    if cur["status"] == "backlog" and cur["owner_id"] and not (old or {}).get("owner_id"):
-        d["status"] = cur["status"] = "todo"
     if cur["status"] == "done":
         d["progress"] = 100
         if not cur.get("done_at"):
@@ -220,40 +272,41 @@ def normalize(d, old=None):
 
 
 def describe(c, old, new):
-    """把关键字段变化写成进展记录。"""
-    def nm(table, i):
-        r = i and c.execute("SELECT name FROM %s WHERE id=?" % table, (i,)).fetchone()
-        return r["name"] if r else "未指定"
+    """把关键字段变化写成 (英文, 中文) 进展记录。"""
+    def nm(i):
+        r = i and c.execute("SELECT name, name_zh FROM people WHERE id=?", (i,)).fetchone()
+        return (r["name"], r["name_zh"] or r["name"]) if r else ("Anyone", "未指定")
     out = []
+
+    def add(en, zh, a, b):
+        out.append(("%s: %s → %s" % (en, a[0], b[0]), "%s：%s → %s" % (zh, a[1], b[1])))
     for k, v in new.items():
         if old.get(k) == v:
             continue
         if k == "status":
-            out.append("状态：%s → %s" % (STATUS_NAMES[old[k]], STATUS_NAMES[v]))
+            add("Status", "进展", STATUS_NAMES[old[k]], STATUS_NAMES[v])
         elif k == "owner_id":
-            out.append("责任人：%s → %s" % (nm("people", old[k]), nm("people", v)))
-        elif k == "dept_id":
-            out.append("责任科室：%s → %s" % (nm("depts", old[k]), nm("depts", v)))
+            add("Who", "谁来做", nm(old[k]), nm(v))
         elif k == "due_date":
-            out.append("截止日期：%s → %s" % (old[k] or "未设", v or "未设"))
+            add("Due", "截止日期", *((x, x) if x else ("not set", "未设") for x in (old[k], v)))
         elif k == "progress" and new.get("status") in (None, old["status"]):
-            out.append("进度：%s%% → %s%%" % (old[k], v))
-    return "；".join(out)
+            add("Progress", "进度", *(("%d%%" % x,) * 2 for x in (old[k], v)))
+    return ("; ".join(x[0] for x in out), "；".join(x[1] for x in out)) if out else None
 
 
 def generate(c):
-    """按固定工作规则生成到期任务。UNIQUE(template_id, occ) 保证不重复。"""
-    today = date.today()
+    """按重复规则生成到期任务。UNIQUE(template_id, occ) 保证不重复。"""
+    today, terms = date.today(), get_terms(c)["terms"]
     for t in rows(c, "SELECT * FROM templates WHERE active=1"):
-        for occ, due in recur.to_generate(t["rule"], t["last_occ"], today):
+        for occ, due in recur.to_generate(t["rule"], t["last_occ"], today, terms):
             exists = c.execute("SELECT 1 FROM tasks WHERE template_id=? AND occ=?", (t["id"], occ.isoformat())).fetchone()
             if not exists:
-                d = {k: t[k] for k in ("title", "descr", "category_id", "dept_id", "owner_id", "helpers", "priority",
-                                       "hours", "due_time", "remind_min", "demo")}
+                d = {k: t[k] for k in ("title", "title_zh", "descr", "category_id", "type_id", "owner_id", "helpers", "priority",
+                                       "minutes", "due_time", "remind_min", "demo")}
                 start = min(due, max(today, due - timedelta(days=t["rule"]["lead_days"])))
-                d.update(status="todo" if t["owner_id"] else "backlog", start_date=start.isoformat(),
+                d.update(status="todo", start_date=start.isoformat(),
                          due_date=due.isoformat(), template_id=t["id"], occ=occ.isoformat(), created_at=now())
-                log(c, insert(c, "tasks", d), "系统", "event", "由固定工作自动生成")
+                event(c, insert(c, "tasks", d), "Added automatically from a repeating task", "由重复任务自动添加")
             c.execute("UPDATE templates SET last_occ=? WHERE id=?", (occ.isoformat(), t["id"]))
 
 
@@ -288,59 +341,9 @@ def tick():
 
 
 def seed(c):
-    """首次运行写入分类、科室和示例数据。"""
     if c.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone():
         return
-    for i, n in enumerate(["党建", "行政", "工会", "共青团", "业务", "其他"]):
-        insert(c, "categories", {"name": n, "slot": i + 1})
-    for n in ["办公室", "党群工作科", "人事科", "财务科", "业务科"]:
-        insert(c, "depts", {"name": n})
-    ppl = [("张示例", 2), ("李示例", 1), ("王示例", 3), ("赵示例", 4), ("陈示例", 5), ("刘示例", 2)]
-    for n, d in ppl:
-        insert(c, "people", {"name": n, "dept_id": d, "demo": 1})
-    t = date.today()
-
-    def day(n):
-        return (t + timedelta(days=n)).isoformat()
-    # 标题, 分类, 科室, 责任人, 协办, 状态, 优先级, 进度, 工时, 开始, 截止
-    demo = [
-        ("起草年度党建工作总结", 1, 2, 1, [6], "doing", 3, 60, 16, -8, 2),
-        ("整理党员发展对象材料", 1, 2, 6, [], "review", 2, 90, 6, -6, 1),
-        ("年度述职评议会会务", 1, 2, 1, [2, 6], "todo", 4, 0, 10, 1, 9),
-        ("修订公文流转办法", 2, 1, 2, [3], "doing", 2, 35, 12, -10, 6),
-        ("办公用品年度盘点", 2, 1, 2, [4], "doing", 2, 50, 5, -5, -1),
-        ("职工体检方案征求意见", 3, 3, 3, [], "todo", 2, 0, 4, 0, 5),
-        ("元旦职工文体活动", 3, 2, 6, [1, 5], "doing", 3, 70, 8, -7, 3),
-        ("青年志愿服务活动策划", 4, 2, None, [], "backlog", 2, 0, 6, None, 12),
-        ("团员信息核对", 4, 2, 6, [], "todo", 1, 0, 3, 2, 8),
-        ("年度业务数据核对", 5, 5, 5, [4], "doing", 4, 40, 20, -9, 0),
-        ("档案室调整方案", 2, 1, None, [], "backlog", 1, 0, 5, None, None),
-    ]
-    for x in demo:
-        insert(c, "tasks", dict(title=x[0], category_id=x[1], dept_id=x[2], owner_id=x[3], assigner_id=2, helpers=x[4],
-               status=x[5], priority=x[6], progress=x[7], hours=x[8], start_date=None if x[9] is None else day(x[9]),
-               due_date=None if x[10] is None else day(x[10]), created_at=day(-12) + "T09:00:00", demo=1))
-    names = ["主题党日活动", "公文办理", "困难职工走访", "团课学习", "业务台账整理", "会议纪要", "财务报销审核", "考勤汇总"]
-    cats, owners, dpts = [1, 2, 3, 4, 5, 2, 2, 2], [1, 2, 6, 6, 5, 2, 4, 3], [2, 1, 2, 2, 5, 1, 4, 3]
-    for i in range(40):
-        k = (i * 5 + i // 8) % 8
-        ago = 1 + i * 4
-        late = i % 7 == 3
-        insert(c, "tasks", dict(title=names[k], category_id=cats[k], dept_id=dpts[k], owner_id=owners[k],
-               helpers=[owners[(k + 3) % 8]] if i % 3 == 0 and owners[(k + 3) % 8] != owners[k] else [], status="done",
-               progress=100, hours=2 + (i * 3) % 7, start_date=day(-ago - 5), due_date=day(-ago - (2 if late else -1)),
-               done_at=day(-ago) + "T16:00:00", created_at=day(-ago - 6) + "T09:00:00", demo=1))
-
-    def rule(**k):
-        return check_rule(dict({"start_date": t.isoformat()}, **k))
-    for title, cat, dep, own, pr, hrs, tm, rem, r in [
-        ("周一工作例会", 2, 1, 2, 2, 1.5, "09:00", 30, rule(freq="weekly", weekdays=[1], lead_days=3)),
-        ("主题党日", 1, 2, 1, 3, 4, "14:30", 1440, rule(freq="monthly", day=5, lead_days=7, weekend="after")),
-        ("月度考勤报送", 2, 3, 3, 2, 3, "", 1440, rule(freq="monthly", day=-1, lead_days=7, weekend="before")),
-        ("工会经费季度结算", 3, 4, 4, 3, 6, "", 4320, rule(freq="quarterly", month=3, day=25, lead_days=10, weekend="before")),
-    ]:
-        insert(c, "templates", dict(title=title, category_id=cat, dept_id=dep, owner_id=own, priority=pr, hours=hrs,
-               due_time=tm, remind_min=rem, rule=r, last_occ=day(-1), demo=1))
+    sample.fill(c, insert, check_rule, set_terms)
     c.execute("INSERT INTO meta VALUES('seeded','1')")
 
 
@@ -348,30 +351,24 @@ def clear_demo(c):
     c.execute("DELETE FROM logs WHERE task_id IN (SELECT id FROM tasks WHERE demo=1)")
     c.execute("DELETE FROM tasks WHERE demo=1")
     c.execute("DELETE FROM templates WHERE demo=1")
-    used = people_in_use(c)
-    for p in rows(c, "SELECT id FROM people WHERE demo=1"):
-        if p["id"] not in used:
-            c.execute("DELETE FROM people WHERE id=?", (p["id"],))
-    c.execute("UPDATE people SET demo=0")  # 仍被引用的人员转为正式数据
 
 
 def people_in_use(c):
     used = set()
-    for t in rows(c, "SELECT owner_id, assigner_id, helpers FROM tasks") + \
-            rows(c, "SELECT owner_id, NULL AS assigner_id, helpers FROM templates"):
-        used |= {t["owner_id"], t["assigner_id"], *t["helpers"]}
+    for t in rows(c, "SELECT owner_id, helpers FROM tasks") + \
+            rows(c, "SELECT owner_id, helpers FROM templates"):
+        used |= {t["owner_id"], *t["helpers"]}
     return used
 
 
 def in_use(c, table, i):
     if table == "people":
         return i in people_in_use(c)
-    col = {"depts": "dept_id", "categories": "category_id"}[table]
-    tables = ["tasks", "templates"] + (["people"] if table == "depts" else [])
-    return any(c.execute("SELECT 1 FROM %s WHERE %s=? LIMIT 1" % (t, col), (i,)).fetchone() for t in tables)
+    col = {"types": "type_id", "categories": "category_id"}[table]
+    return any(c.execute("SELECT 1 FROM %s WHERE %s=? LIMIT 1" % (t, col), (i,)).fetchone() for t in ("tasks", "templates"))
 
 
-def create(c, table, body, actor):
+def create(c, table, body):
     d = check(table, body)
     if table in ("tasks", "templates") and "title" not in d or table not in ("tasks", "templates") and "name" not in d:
         raise Bad("名称不能为空")
@@ -380,7 +377,7 @@ def create(c, table, body, actor):
         d = normalize(d)
         d["created_at"] = now()
         i = insert(c, table, d)
-        log(c, i, actor, "event", "创建任务")
+        event(c, i, "Task created", "创建任务")
         return i
     if table == "templates":
         if "rule" not in d:
@@ -395,11 +392,17 @@ def create(c, table, body, actor):
     return insert(c, table, d)
 
 
-def update(c, table, i, body, actor):
+def update(c, table, i, body):
     old = get(c, table, i)
     d = check(table, body)
     check_refs(c, d, old)
-    if old.get("demo") and any(k in d and d[k] != old[k] for k in ("name", "title")):
+    for k in ("name", "title"):
+        if k in d:
+            if d[k] in (old[k], old[k + "_zh"]):  # 界面显示的是译文，没有真正改动
+                del d[k]
+            else:
+                d[k + "_zh"] = ""
+    if "title" in d and old.get("demo"):
         d["demo"] = 0  # 改过名的示例视为用户自己的数据，清空示例时保留
     if table == "tasks":
         merged = dict(old, **d)
@@ -408,7 +411,7 @@ def update(c, table, i, body, actor):
         d = normalize(d, old)
         text = describe(c, old, d)
         if text:
-            log(c, i, actor, "event", text)
+            event(c, i, *text)
     if table == "templates" and d.get("active") == 1 and not old["active"]:
         # 停用期间错过的不补
         d["last_occ"] = max(old["last_occ"] or "", (date.today() - timedelta(days=1)).isoformat())
@@ -425,8 +428,8 @@ def update(c, table, i, body, actor):
 
 def delete(c, table, i):
     get(c, table, i)
-    if table in ("people", "depts", "categories") and in_use(c, table, i):
-        raise Bad("仍有任务或人员在使用，不能删除" + ("；可改为停用" if table == "people" else ""))
+    if table in ("people", "types", "categories") and in_use(c, table, i):
+        raise Bad("仍有任务在使用，不能删除")
     if table == "tasks":
         c.execute("DELETE FROM logs WHERE task_id=?", (i,))
     if table == "templates":  # 已生成的任务保留
@@ -436,7 +439,8 @@ def delete(c, table, i):
 
 def state(c):
     s = {t: rows(c, "SELECT * FROM %s ORDER BY id" % t) for t in FIELDS}
-    s["has_demo"] = any(x.get("demo") for t in ("tasks", "templates", "people") for x in s[t])
+    s["has_demo"] = any(x.get("demo") for t in ("tasks", "templates") for x in s[t])
+    s.update(get_terms(c), presets=sample.PRESETS)
     return s
 
 
@@ -459,18 +463,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def fail(self, code, zh):
+        self.send(code, {"error": {"zh": zh, "en": ERR_EN.get(zh, zh)}})
+
     def handle_any(self):
         try:
             n = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(n) if n else b""
             # 只接受本机页面的请求，防止其他网站读写数据
             if (self.headers.get("Host") or "").rsplit(":", 1)[0] not in ("localhost", "127.0.0.1"):
-                return self.send(403, {"error": "仅限本机访问"})
+                return self.fail(403, "仅限本机访问")
             u = urlparse(self.path)
             if not u.path.startswith("/api/"):
                 return self.static(u.path)
             if self.command != "GET" and self.headers.get("Content-Type") != "application/json":
-                return self.send(415, {"error": "请求格式不正确"})
+                return self.fail(415, "请求格式不正确")
             body = json.loads(raw) if raw else {}
             if not isinstance(body, dict):
                 raise Bad("请求格式不正确")
@@ -483,11 +490,11 @@ class Handler(BaseHTTPRequestHandler):
                     c.close()
             self.send(200, out)
         except Bad as e:
-            self.send(400, {"error": str(e)})
+            self.fail(400, str(e))
         except sqlite3.IntegrityError:
-            self.send(400, {"error": "名称已存在"})
+            self.fail(400, "名称已存在")
         except (ValueError, KeyError, OverflowError):
-            self.send(400, {"error": "请求格式不正确"})
+            self.fail(400, "请求格式不正确")
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -495,17 +502,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def api(self, c, p, q, body):
         m = self.command
-        actor = str(body.pop("_actor", "") or "")[:40]
         if m == "GET" and p == ["state"]:
             return state(c)
         if m == "GET" and p == ["upcoming"]:
             a, b = date.fromisoformat(q["from"][0]), date.fromisoformat(q["to"][0])
             if (b - a).days > 400:
                 raise Bad("时间范围过长")
+            terms = get_terms(c)["terms"]
             made = {(r["template_id"], r["occ"]) for r in c.execute("SELECT template_id, occ FROM tasks WHERE occ IS NOT NULL")}
             return [dict(template_id=t["id"], due_date=due.isoformat())
                     for t in rows(c, "SELECT * FROM templates WHERE active=1")
-                    for occ, due in recur.occurrences(t["rule"], a, b) if occ.isoformat() > (t["last_occ"] or "") and (t["id"], occ.isoformat()) not in made]
+                    for occ, due in recur.occurrences(t["rule"], a, b, terms)
+                    if occ.isoformat() > (t["last_occ"] or "") and (t["id"], occ.isoformat()) not in made]
+        if m == "POST" and p == ["terms"]:
+            set_terms(c, body)
+            # 学期变了，仅限学期的重复任务从今天起重新排
+            for t in rows(c, "SELECT * FROM templates"):
+                if t["rule"].get("term_only"):
+                    c.execute("UPDATE templates SET last_occ=? WHERE id=?", ((date.today() - timedelta(days=1)).isoformat(), t["id"]))
+            generate(c)
+            return {"ok": True}
         if m == "POST" and p == ["clear-demo"]:
             clear_demo(c)
             return {"ok": True}
@@ -516,13 +532,13 @@ class Handler(BaseHTTPRequestHandler):
                 text = str(body.get("text") or "").strip()
                 if not text:
                     raise Bad("请填写进展内容")
-                log(c, i, actor, "note", text)
+                note(c, i, text)
             return rows(c, "SELECT * FROM logs WHERE task_id=? ORDER BY id DESC", i)
         if p[0] in FIELDS:
             if m == "POST" and len(p) == 1:
-                return {"id": create(c, p[0], body, actor)}
+                return {"id": create(c, p[0], body)}
             if m == "PATCH" and len(p) == 2:
-                return {"id": update(c, p[0], int(p[1]), body, actor)}
+                return {"id": update(c, p[0], int(p[1]), body)}
             if m == "DELETE" and len(p) == 2:
                 delete(c, p[0], int(p[1]))
                 return {"ok": True}
@@ -530,7 +546,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def static(self, path):
         types = {"index.html": "text/html", "app.js": "text/javascript", "stats.js": "text/javascript",
-                 "report.js": "text/javascript",
+                 "report.js": "text/javascript", "i18n.js": "text/javascript",
                  "style.css": "text/css"}
         name = path.strip("/") or "index.html"
         if name not in types:
@@ -546,11 +562,11 @@ class Server(ThreadingHTTPServer):
 
 
 def already_running():
-    """端口上运行的是不是本看板。"""
+    """端口上运行的是不是本程序。"""
     try:
         c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)
         c.request("GET", "/api/state")
-        return "has_demo" in json.loads(c.getresponse().read())
+        return "presets" in json.loads(c.getresponse().read())
     except (OSError, http.client.HTTPException, ValueError, TypeError):
         return False
 
@@ -579,12 +595,12 @@ def main():
         srv = Server(("127.0.0.1", PORT), Handler)
     except OSError:
         if PACKED and already_running():
-            print("看板已在运行，正在打开 " + url)
+            print("Already running, opening / 已在运行，正在打开 " + url)
             return show(url)
-        sys.exit("端口 %d 已被占用：看板可能已在运行，请直接打开 http://localhost:%d" % (PORT, PORT))
+        sys.exit("Port %d is in use. The planner may already be running: http://localhost:%d\n端口已被占用，程序可能已在运行，请直接打开上面的网址" % (PORT, PORT))
     init()
     threading.Thread(target=tick, daemon=True).start()
-    print("任务看板已启动：%s\n数据位置：%s\n关闭此窗口即停止服务。" % (url, DATA), flush=True)
+    print("Y7 Planner / 七年级任务本\n%s\nData / 数据位置: %s\nClose this window to stop / 关闭此窗口即停止" % (url, DATA), flush=True)
     show(url)
     try:
         srv.serve_forever()
@@ -600,7 +616,7 @@ if __name__ == "__main__":
             raise
         print(e, file=sys.stderr)  # 双击运行时窗口会立即关闭，停下来让用户看到原因
         try:
-            input("按回车键关闭")
+            input("Press Enter to close / 按回车键关闭")
         except EOFError:
             pass
         sys.exit(1)
