@@ -1,0 +1,23 @@
+services:
+  y7-planner:
+    build: .
+    image: y7-planner
+    container_name: y7-planner
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: /tmp
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "8766:8766"        # 冒号左边是 NAS 上的端口，被占用时可改 / change the left side if the port is taken
+    environment:
+      PASSWORD: ""         # 引号里填家庭密码，至少 6 个字符，不要用 $ / family password, 6+ characters, no $
+      # NO_PASSWORD: "1"   # 家里免密码：去掉行首 # 并让 PASSWORD 留空 / no password at home
+      TZ: Australia/Sydney # 时区 / time zone
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8766/')"]
+      interval: 1m
+      start_period: 10s

@@ -31,6 +31,7 @@ async function api(method, path, body) {
   if (method !== 'GET') { opt.headers = { 'Content-Type': 'application/json' }; opt.body = JSON.stringify(body || {}); }
   let r;
   try { r = await fetch('/api/' + path, opt); } catch { throw new Error(L('无法连接，请确认启动窗口仍开着', 'Can’t connect. Check that the planner window is still open.')); }
+  if (r.status === 401) location.reload(); // 登录过期，回到密码页
   const j = await r.json();
   if (!r.ok) throw new Error(j.error?.[ZH ? 'zh' : 'en'] || L('操作失败', 'That didn’t work'));
   return j;
@@ -132,7 +133,7 @@ function header() {
   const h = `<h2>${view === 'today' ? LONG.format(new Date()) : label(VIEWS, view)}</h2>`, add = `<button class="primary" data-act="new-task">${L('新建任务', 'New task')}</button>`;
   if (view === 'settings') return `<div class="bar">${h}</div>`;
   if (view === 'fixed') return `<div class="bar">${h}<button class="primary" data-act="new-fixed">${L('新建重复任务', 'New repeating task')}</button></div>`;
-  if (view === 'today') return `<div class="bar">${h}${'Notification' in window && Notification.permission === 'default' ? `<button data-act="notify">${L('开启桌面通知', 'Turn on notifications')}</button>` : ''}${add}</div>`;
+  if (view === 'today') return `<div class="bar">${h}${window.isSecureContext && 'Notification' in window && Notification.permission === 'default' ? `<button data-act="notify">${L('开启桌面通知', 'Turn on notifications')}</button>` : ''}${add}</div>`;
   const sel = (k, l, list) => `<select data-filter="${k}" aria-label="${l}"><option value="">${l}</option>${opts(list, F[k])}</select>`, find_ = L('搜索任务', 'Search tasks');
   const filters = `<input id="q" type="search" placeholder="${find_}" aria-label="${find_}" value="${esc(F.q)}">
     ${sel('cat', L('全部科目', 'All subjects'), refs('categories'))}${sel('type', L('全部类型', 'All types'), refs('types'))}${sel('owner', L('所有人', 'Everyone'), [['none', L('没定谁来做', 'Anyone')], ...refs('people', Number(F.owner))])}${sel('prio', L('全部优先级', 'All priorities'), PRIO)}`;
@@ -275,7 +276,7 @@ function settings() {
     <div id="term-rows" style="margin:10px 0">${S.terms.map(termRow).join('')}</div><p class="err" role="alert"></p><div class="bar"><button type="button" data-act="add-term">${L('添加学期', 'Add a term')}</button><button class="primary">${L('保存学期', 'Save terms')}</button></div></form></div>
     ${box('categories', L('科目', 'Subjects'), L('前 8 个科目各有一种颜色，更多的显示为灰色。', 'The first 8 subjects each get a colour. Extra ones are grey.'), catTag, L('新科目', 'New subject'))}
     ${box('types', L('任务类型', 'Task types'), L('用来区分作业、测验、家务等。', 'Tells homework, tests, chores and so on apart.'), d => `<span>${esc(own(d, 'name'))}</span>`, L('新类型', 'New type'))}
-    ${box('people', L('家人', 'People'), L('新任务默认由列表中第一个人来做。', 'New tasks go to the first person in this list.'), p => `<span class="${p.active ? '' : 'off'}">${esc(own(p, 'name'))}</span><button class="plain" data-act="toggle-person" data-id="${p.id}">${p.active ? L('隐藏', 'Hide') : L('显示', 'Show')}</button>`, L('新成员', 'New person'))}</div>`;
+    ${box('people', L('家人', 'People'), L('新任务默认由列表中第一个人来做。', 'New tasks go to the first person in this list.'), p => `<span class="${p.active ? '' : 'off'}">${esc(own(p, 'name'))}</span><button class="plain" data-act="toggle-person" data-id="${p.id}">${p.active ? L('隐藏', 'Hide') : L('显示', 'Show')}</button>`, L('新成员', 'New person'))}</div>${S.password ? `<p style="margin-top:16px"><button data-act="logout">${L('在这台设备上退出', 'Sign out on this device')}</button></p>` : ''}`;
 }
 
 /* ---------- 弹窗 ---------- */
@@ -361,6 +362,7 @@ const ACT = {
   finish: async (e, el) => { if (el) launch(el); await act(() => api('PATCH', 'tasks/' + e.id, { status: 'done' })); },
   sort: e => { sort = [e.k, sort[0] === e.k ? -sort[1] : 1]; renderView(); },
   month: async e => { month = +e.n ? new Date(month.getFullYear(), month.getMonth() + +e.n, 1) : new Date(); await loadPlans(); render(); },
+  logout: async () => { await api('POST', 'logout'); location.reload(); },
   notify: async () => { await Notification.requestPermission(); render(); },
   close: () => closeDlg(),
   'add-item': () => { $('#items').insertAdjacentHTML('beforeend', step()); $('#items').lastElementChild.children[1].focus(); dirty = true; },

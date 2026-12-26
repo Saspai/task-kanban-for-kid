@@ -33,8 +33,19 @@ The planner starts with sample tasks. Choose your state in Settings, then clear 
 5. Tell the user the address, how to stop and restart it, where the data is, and how to set the state and clear the samples. / 告诉用户访问地址、启停方法、数据位置，以及如何选州和清空示例。
 
 - If the port is in use, the planner may already be running. Open the address first, or set `PORT`. Do not kill unknown processes. / 端口被占用时先打开网址确认，或换 `PORT`，不要结束不明进程。
-- Do not expose it to a network. It has no login and only accepts `localhost` or `127.0.0.1`. / 不要暴露到局域网或公网。
+- By default it accepts only `localhost` and needs no password. For other devices at home, use the NAS setup below. Never expose it to the internet. / 默认只接受本机访问，不需要密码。家里其他设备要用，请按下面的 NAS 方式部署。不要开放到公网。
 - Never delete, overwrite or commit `data/`. It holds the family's own data. / 不要删除、覆盖或提交 `data/`。
+
+## On a NAS (Docker) / 放在 NAS 上
+
+Works with any NAS that runs Docker Compose, such as Synology Container Manager. / 适用于能运行 Docker Compose 的 NAS，例如群晖 Container Manager。
+
+1. Copy this folder to the NAS, for example `docker/y7-planner`, and create an empty `data` folder inside it. / 把整个文件夹放到 NAS，例如 `docker/y7-planner`，并在里面新建空文件夹 `data`。
+2. In `compose.yaml`, put a family password (6 or more characters) inside the quotes after `PASSWORD:`. For no password, leave it empty and set `NO_PASSWORD: "1"`; then anyone on your home network can open and change it. / 在 `compose.yaml` 的 `PASSWORD:` 引号里填家庭密码，至少 6 个字符。不想用密码就留空，并设 `NO_PASSWORD: "1"`，这样家里网络上的任何人都能打开和修改。
+3. Synology: Container Manager → Project → Create, choose the folder and use the existing `compose.yaml`. Elsewhere: `docker compose up -d --build`. / 群晖：Container Manager → 项目 → 新增，选择该文件夹并使用现有的 `compose.yaml`。其他：运行上面的命令。
+4. Open `http://<NAS address>:8766` on any device at home. / 在家里任何设备上打开该地址。
+
+The connection is plain HTTP, so keep it inside your home network. Desktop notifications need HTTPS or `localhost`, so on a NAS reminders show only inside the page. / 连接未加密，只在家庭网络内使用。NAS 上只有页面内提醒，没有桌面通知。
 
 ## What it does / 功能
 
@@ -55,7 +66,7 @@ The planner starts with sample tasks. Choose your state in Settings, then clear 
 - Your own text shows as you typed it in both languages; only the built-in content is translated. / 自己输入的内容在两种语言下都按原文显示，只有预置内容有译文。
 - Stats use the time each task is expected to need, not a timer. / 统计用的是任务预计时长，不是实际计时。
 - Reminders appear only while the page is open. / 页面打开时才会提醒。
-- There is no login, so anyone using this computer can open it. It only accepts connections from this computer. / 没有登录，能用这台电脑的人都能打开；只接受本机访问。
+- On one computer there is no login. On a NAS you can set one family password. / 单机使用没有登录；NAS 上可以设一个全家共用的密码。
 
 ## Data / 数据
 

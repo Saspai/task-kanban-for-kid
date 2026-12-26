@@ -172,6 +172,46 @@ class Api(unittest.TestCase):
         self.assertEqual(self.call("GET", "tasks/%d/logs" % 10 ** 30)[0], 400)
         self.assertEqual(self.call("GET", "upcoming?from=0001-01-01&to=0001-01-02")[0], 400)
 
+    def test_no_password_on_home_network(self):
+        names = ["192.168.1.50:8766", "mynas.local:8766", "MYNAS:8766", "[fd00::5]:8766"]
+        for h in names:
+            self.assertEqual(self.call("GET", "state", Host=h)[0], 403, h)  # 默认仍只限本机
+        self.addCleanup(setattr, server, "NO_PASSWORD", False)
+        server.NO_PASSWORD = True
+        for h in names + ["localhost:8766"]:
+            self.assertEqual(self.call("GET", "state", Host=h)[0], 200, h)
+        for h in ("evil.example", "evil.example:8766", "192.168.1.50.evil.example", "8.8.8.8"):
+            self.assertEqual(self.call("GET", "state", Host=h)[0], 403, h)
+
+    def test_password(self):
+        self.addCleanup(setattr, server, "PASSWORD", "")
+        self.addCleanup(server.FAILS.clear)
+        server.PASSWORD = "正确密码1"
+        host = {"Host": "mynas.local:8766"}
+        base = "http://127.0.0.1:%d" % self.srv.server_port
+        self.assertEqual(self.call("GET", "state", **host)[0], 401)
+        self.assertEqual(self.call("POST", "tasks", {"title": "x"}, **host)[0], 401)
+        self.assertEqual(self.call("GET", "state", Cookie="y7=99999999999." + "0" * 64)[0], 401)
+        with urlopen(base) as r:
+            self.assertIn("login.js", r.read().decode())
+        with urlopen(Request(base + "/api/login", json.dumps({"password": server.PASSWORD}).encode(),
+                             {"Content-Type": "application/json", **host})) as r:
+            cookie = r.headers["Set-Cookie"]
+        self.assertIn("HttpOnly; SameSite=Strict", cookie)
+        cookie = cookie.split(";")[0]
+        status, s = self.call("GET", "state", Cookie=cookie, **host)
+        self.assertEqual((status, s["password"]), (200, True))
+        self.assertNotIn("secret", s)
+        with urlopen(Request(base, headers={"Cookie": cookie})) as r:
+            self.assertIn("app.js", r.read().decode())
+        expired = "1." + server.sign("1")
+        self.assertEqual(self.call("GET", "state", Cookie="y7=" + expired)[0], 401)
+        server.PASSWORD = "换了密码"
+        self.assertEqual(self.call("GET", "state", Cookie=cookie)[0], 401)
+        for _ in range(5):
+            self.assertEqual(self.call("POST", "login", {"password": "猜"})[1]["error"]["zh"], "密码不对")
+        self.assertIn("一分钟", self.call("POST", "login", {"password": server.PASSWORD})[1]["error"]["zh"])
+
     def test_z_clear_demo_keeps_own(self):
         i = self.call("POST", "tasks", {"title": "Mine", "owner_id": 1})[1]["id"]
         self.call("POST", "clear-demo")

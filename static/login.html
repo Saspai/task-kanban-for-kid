@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Y7 Planner</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-32 -32 64 64'%3E%3Crect x='-32' y='-32' width='64' height='64' rx='12'/%3E%3Cpath d='M-9 3Q-18 10-16 21L-7 16ZM9 3Q18 10 16 21L7 16Z' fill='%23ff6b4a'/%3E%3Cpath d='M0-27C12-17 13 3 8 17H-8C-13 3-12-17 0-27Z' fill='white'/%3E%3Ccircle cy='-3' r='6' fill='%235fb0ff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="login">
+<form>
+  <h1 id="brand"></h1>
+  <input id="password" type="password" autocomplete="current-password" required autofocus>
+  <button class="primary" id="go"></button>
+  <p class="err" role="alert"></p>
+  <div class="lang" role="group" aria-label="Language / 语言"><button type="button" data-v="en" lang="en">English</button><button type="button" data-v="zh" lang="zh-CN">中文</button></div>
+</form>
+<script src="i18n.js"></script>
+<script src="login.js"></script>
+</body>
+</html>

@@ -3,10 +3,13 @@
 
 文字字段以英文或用户输入为准，*_zh 是预置内容的中文译文；用户改写后译文清空。
 """
+import hmac
 import http.client
+import ipaddress
 import json
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import threading
@@ -33,7 +36,12 @@ def data_dir():
 DATA = os.environ.get("TASKS_DATA") or data_dir()
 DB = os.path.join(DATA, "tasks.db")
 PORT = int(os.environ.get("PORT") or 8766)
+HOST = os.environ.get("HOST") or "127.0.0.1"  # NAS 上设为 0.0.0.0，此时须设 PASSWORD 或 NO_PASSWORD=1
+PASSWORD = os.environ.get("PASSWORD") or ""
+NO_PASSWORD = os.environ.get("NO_PASSWORD") == "1"  # 明确同意局域网内免密码
+LOGIN_DAYS = 180
 LOCK = threading.RLock()
+FAILS = []  # 最近输错密码的时刻
 STATUSES = ["backlog", "todo", "doing", "review", "done"]
 STATUS_NAMES = dict(zip(STATUSES, [("Later", "以后做"), ("To do", "要做"), ("Doing", "正在做"), ("To check", "待检查"), ("Done", "已完成")]))
 
@@ -93,6 +101,10 @@ ERR_EN = {
     "名称已存在": "That name is already used",
     "请求格式不正确": "The request isn't valid",
     "仅限本机访问": "This planner only works on this computer",
+    "请先输入密码": "Please enter the password",
+    "密码不对": "That password isn't right",
+    "输错次数太多，请一分钟后再试": "Too many wrong tries. Wait a minute and try again",
+    "内容太大": "That's too much data",
 }
 
 
@@ -340,6 +352,50 @@ def tick():
         time.sleep(60)
 
 
+def sign(expiry):
+    """登录凭证的签名。密钥随机生成并存在数据库；改密码后旧凭证全部失效。"""
+    with LOCK:
+        c = connect()
+        try:
+            with c:
+                c.execute("INSERT OR IGNORE INTO meta VALUES('secret',?)", (secrets.token_hex(32),))
+                key = c.execute("SELECT value FROM meta WHERE key='secret'").fetchone()["value"]
+        finally:
+            c.close()
+    return hmac.new(key.encode(), ("%s|%s" % (expiry, PASSWORD)).encode(), "sha256").hexdigest()
+
+
+def host_ok(host):
+    """免密码时检查网址里的主机名，防止外部网站借用户的浏览器读写数据。"""
+    name = re.sub(r":\d+$", "", host or "").strip("[]").lower()
+    if name in ("localhost", "127.0.0.1"):
+        return True
+    if not NO_PASSWORD:
+        return False
+    try:
+        return ipaddress.ip_address(name).is_private
+    except ValueError:  # 家里的设备名：mynas 或 mynas.local
+        return bool(name) and ("." not in name or name.endswith(".local"))
+
+
+def signed_in(cookie):
+    m = re.search(r"(?:^|;\s*)y7=(\d{1,12})\.([0-9a-f]{64})(?:;|$)", cookie or "")
+    return bool(m) and int(m[1]) > time.time() and hmac.compare_digest(m[2], sign(m[1]))
+
+
+def login(password):
+    """密码正确则返回登录凭证。一分钟内输错 5 次就暂停，防止逐个猜。"""
+    with LOCK:
+        FAILS[:] = [t for t in FAILS if time.time() - t < 60]
+        if len(FAILS) >= 5:
+            raise Bad("输错次数太多，请一分钟后再试")
+        if not hmac.compare_digest(str(password).encode(), PASSWORD.encode()):
+            FAILS.append(time.time())
+            raise Bad("密码不对")
+    expiry = str(int(time.time()) + LOGIN_DAYS * 86400)
+    return expiry + "." + sign(expiry)
+
+
 def seed(c):
     if c.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone():
         return
@@ -440,7 +496,7 @@ def delete(c, table, i):
 def state(c):
     s = {t: rows(c, "SELECT * FROM %s ORDER BY id" % t) for t in FIELDS}
     s["has_demo"] = any(x.get("demo") for t in ("tasks", "templates") for x in s[t])
-    s.update(get_terms(c), presets=sample.PRESETS)
+    s.update(get_terms(c), presets=sample.PRESETS, password=bool(PASSWORD))
     return s
 
 
@@ -469,18 +525,28 @@ class Handler(BaseHTTPRequestHandler):
     def handle_any(self):
         try:
             n = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= n <= 5_000_000:
+                self.close_connection = True
+                return self.fail(413, "内容太大")
             raw = self.rfile.read(n) if n else b""
             # 只接受本机页面的请求，防止其他网站读写数据
-            if (self.headers.get("Host") or "").rsplit(":", 1)[0] not in ("localhost", "127.0.0.1"):
+            if not PASSWORD and not host_ok(self.headers.get("Host")):
                 return self.fail(403, "仅限本机访问")
             u = urlparse(self.path)
+            ok = not PASSWORD or signed_in(self.headers.get("Cookie"))
             if not u.path.startswith("/api/"):
-                return self.static(u.path)
+                return self.static(u.path if ok or u.path != "/" else "login.html")
             if self.command != "GET" and self.headers.get("Content-Type") != "application/json":
                 return self.fail(415, "请求格式不正确")
             body = json.loads(raw) if raw else {}
             if not isinstance(body, dict):
                 raise Bad("请求格式不正确")
+            if PASSWORD and self.command == "POST" and u.path in ("/api/login", "/api/logout"):
+                token, age = (login(body.get("password") or ""), LOGIN_DAYS * 86400) if u.path == "/api/login" else ("", 0)
+                return self.send(200, {"ok": True}, extra=[
+                    ("Set-Cookie", "y7=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Strict" % (token, age))])
+            if not ok:
+                return self.fail(401, "请先输入密码")
             with LOCK:
                 c = connect()
                 try:
@@ -545,7 +611,7 @@ class Handler(BaseHTTPRequestHandler):
         raise Bad("未知操作")
 
     def static(self, path):
-        types = {"index.html": "text/html", "app.js": "text/javascript", "stats.js": "text/javascript",
+        types = {"index.html": "text/html", "login.html": "text/html", "login.js": "text/javascript", "app.js": "text/javascript", "stats.js": "text/javascript",
                  "report.js": "text/javascript", "i18n.js": "text/javascript",
                  "style.css": "text/css"}
         name = path.strip("/") or "index.html"
@@ -587,12 +653,15 @@ def init():
 
 
 def main():
+    if HOST not in ("127.0.0.1", "localhost") and len(PASSWORD) < 6 and (PASSWORD or not NO_PASSWORD):
+        sys.exit("Set PASSWORD (6 or more characters), or NO_PASSWORD=1, before opening the planner to your network.\n"
+                 "开放给局域网前，请先设置 PASSWORD（至少 6 个字符），或用 NO_PASSWORD=1 明确免密码。")
     for s in (sys.stdout, sys.stderr):
         if s:
             s.reconfigure(errors="replace")  # 非中文系统的窗口可能显示不了中文，不能因此退出
     url = "http://localhost:%d" % PORT
     try:
-        srv = Server(("127.0.0.1", PORT), Handler)
+        srv = Server((HOST, PORT), Handler)
     except OSError:
         if PACKED and already_running():
             print("Already running, opening / 已在运行，正在打开 " + url)
