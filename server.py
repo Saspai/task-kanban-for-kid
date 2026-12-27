@@ -19,6 +19,7 @@ from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import push
 import recur
 import seed as sample
 
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEX
   template_id INTEGER, occ TEXT, demo INTEGER NOT NULL DEFAULT 0, UNIQUE(template_id, occ));
 CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, at TEXT NOT NULL,
   kind TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS push_queue(task_id INTEGER PRIMARY KEY, at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS logs_task ON logs(task_id);
 """
 JSON_COLS = {"helpers", "checklist", "rule"}
@@ -105,11 +107,16 @@ ERR_EN = {
     "密码不对": "That password isn't right",
     "输错次数太多，请一分钟后再试": "Too many wrong tries. Wait a minute and try again",
     "内容太大": "That's too much data",
+    "推送服务不正确": "Pick a push service from the list",
+    "推送密钥格式不正确": "That push key doesn't look right",
+    "请先保存推送设置": "Save the push settings first",
 }
 
 
 class Bad(Exception):
-    pass
+    def __init__(self, zh, en=None):
+        super().__init__(zh)
+        self.en = en
 
 
 def now():
@@ -245,6 +252,82 @@ def set_terms(c, body):
     c.execute("INSERT INTO meta VALUES('terms',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (v,))
 
 
+def get_push(c):
+    r = c.execute("SELECT value FROM meta WHERE key='push'").fetchone()
+    return json.loads(r["value"]) if r else {"service": "", "key": "", "error": "", "failed_at": ""}
+
+
+def save_push(c, p):
+    c.execute("INSERT INTO meta VALUES('push',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(p),))
+
+
+def set_push(c, body):
+    """密钥留空表示沿用原来的；选“不推送”会删掉密钥。"""
+    service, key = str(body.get("service") or ""), str(body.get("key") or "").strip()
+    old = get_push(c)
+    if service and service not in push.SERVICES:
+        raise Bad("推送服务不正确")
+    if service and not key and service == old["service"]:
+        key = old["key"]
+    if service and not re.fullmatch(r"[A-Za-z0-9]{10,100}", key):  # 密钥会拼进网址
+        raise Bad("推送密钥格式不正确")
+    if not service:
+        c.execute("DELETE FROM push_queue")
+    save_push(c, {"service": service, "key": key if service else "", "error": "", "failed_at": ""})
+
+
+def queue_push(c, i, was, status):
+    """刚完成的任务排队等推送；还没推送就改回未完成的，撤掉。"""
+    if status == "done" and was != "done" and get_push(c)["service"]:
+        c.execute("INSERT OR REPLACE INTO push_queue VALUES(?,?)", (i, now()))
+    elif status != "done":
+        c.execute("DELETE FROM push_queue WHERE task_id=?", (i,))
+
+
+def test_push():
+    with LOCK:
+        c = connect()
+        p = get_push(c)
+        c.close()
+    if not p["service"]:
+        raise Bad("请先保存推送设置")
+    try:
+        push.send(p["service"], p["key"], "任务本测试消息", "收到这条，说明微信推送已经设好。")
+    except push.Failed as e:
+        raise Bad("推送失败：%s" % e, "Push failed: %s" % e)
+
+
+def flush_push():
+    """把排队的完成消息合并成一条发出。联网时不占用 LOCK，以免页面卡住。"""
+    ago = lambda **k: (datetime.now() - timedelta(**k)).isoformat(timespec="seconds")
+    with LOCK:
+        c = connect()
+        with c:
+            c.execute("DELETE FROM push_queue WHERE at<?", (ago(days=1),))  # 一天还没发出去就不再发
+            p = get_push(c)
+            q = rows(c, "SELECT q.task_id, q.at, t.title, t.title_zh, p.name, p.name_zh, s.name subject, s.name_zh subject_zh"
+                        " FROM push_queue q JOIN tasks t ON t.id=q.task_id LEFT JOIN people p ON p.id=t.owner_id"
+                        " LEFT JOIN categories s ON s.id=t.category_id ORDER BY q.at, q.task_id")
+        c.close()
+    # 最后一项完成满 1 分钟才发，连着完成的几项合成一条；失败后隔 30 分钟再试
+    if not p["service"] or not q or q[-1]["at"] > ago(minutes=1) or p["failed_at"] > ago(minutes=30):
+        return
+    error = ""
+    try:
+        push.send(p["service"], p["key"], *push.message(q))
+    except push.Failed as e:
+        error = str(e)
+    with LOCK:
+        c = connect()
+        with c:
+            if not error:
+                c.executemany("DELETE FROM push_queue WHERE task_id=? AND at=?", [(x["task_id"], x["at"]) for x in q])
+            cur = get_push(c)
+            if (cur["service"], cur["key"]) == (p["service"], p["key"]):  # 发送期间可能改了设置
+                save_push(c, dict(cur, error=error, failed_at=now() if error else ""))
+        c.close()
+
+
 def get(c, table, i):
     r = c.execute("SELECT * FROM %s WHERE id=?" % table, (i,)).fetchone()
     if not r:
@@ -347,6 +430,7 @@ def tick():
                     generate(c)
                 c.close()
                 backup()
+            flush_push()
         except Exception as e:  # 后台线程不能因一次失败而停止
             print("后台任务出错：", e, file=sys.stderr)
         time.sleep(60)
@@ -434,6 +518,7 @@ def create(c, table, body):
         d["created_at"] = now()
         i = insert(c, table, d)
         event(c, i, "Task created", "创建任务")
+        queue_push(c, i, None, d.get("status"))
         return i
     if table == "templates":
         if "rule" not in d:
@@ -468,6 +553,8 @@ def update(c, table, i, body):
         text = describe(c, old, d)
         if text:
             event(c, i, *text)
+        if "status" in d:
+            queue_push(c, i, old["status"], d["status"])
     if table == "templates" and d.get("active") == 1 and not old["active"]:
         # 停用期间错过的不补
         d["last_occ"] = max(old["last_occ"] or "", (date.today() - timedelta(days=1)).isoformat())
@@ -488,6 +575,7 @@ def delete(c, table, i):
         raise Bad("仍有任务在使用，不能删除")
     if table == "tasks":
         c.execute("DELETE FROM logs WHERE task_id=?", (i,))
+        c.execute("DELETE FROM push_queue WHERE task_id=?", (i,))
     if table == "templates":  # 已生成的任务保留
         c.execute("UPDATE tasks SET template_id=NULL, occ=NULL WHERE template_id=?", (i,))
     c.execute("DELETE FROM %s WHERE id=?" % table, (i,))
@@ -496,7 +584,8 @@ def delete(c, table, i):
 def state(c):
     s = {t: rows(c, "SELECT * FROM %s ORDER BY id" % t) for t in FIELDS}
     s["has_demo"] = any(x.get("demo") for t in ("tasks", "templates") for x in s[t])
-    s.update(get_terms(c), presets=sample.PRESETS, password=bool(PASSWORD))
+    p = get_push(c)  # 密钥不发给页面
+    s.update(get_terms(c), presets=sample.PRESETS, password=bool(PASSWORD), push={"service": p["service"], "error": p["error"]})
     return s
 
 
@@ -519,8 +608,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def fail(self, code, zh):
-        self.send(code, {"error": {"zh": zh, "en": ERR_EN.get(zh, zh)}})
+    def fail(self, code, zh, en=None):
+        self.send(code, {"error": {"zh": zh, "en": en or ERR_EN.get(zh, zh)}})
 
     def handle_any(self):
         try:
@@ -547,6 +636,9 @@ class Handler(BaseHTTPRequestHandler):
                     ("Set-Cookie", "y7=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Strict" % (token, age))])
             if not ok:
                 return self.fail(401, "请先输入密码")
+            if self.command == "POST" and u.path == "/api/push/test":  # 要联网，不能占着 LOCK
+                test_push()
+                return self.send(200, {"ok": True})
             with LOCK:
                 c = connect()
                 try:
@@ -556,7 +648,7 @@ class Handler(BaseHTTPRequestHandler):
                     c.close()
             self.send(200, out)
         except Bad as e:
-            self.fail(400, str(e))
+            self.fail(400, str(e), e.en)
         except sqlite3.IntegrityError:
             self.fail(400, "名称已存在")
         except (ValueError, KeyError, OverflowError):
@@ -587,6 +679,9 @@ class Handler(BaseHTTPRequestHandler):
                 if t["rule"].get("term_only"):
                     c.execute("UPDATE templates SET last_occ=? WHERE id=?", ((date.today() - timedelta(days=1)).isoformat(), t["id"]))
             generate(c)
+            return {"ok": True}
+        if m == "POST" and p == ["push"]:
+            set_push(c, body)
             return {"ok": True}
         if m == "POST" and p == ["clear-demo"]:
             clear_demo(c)

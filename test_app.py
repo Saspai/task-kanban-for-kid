@@ -5,11 +5,12 @@ import re
 import tempfile
 import threading
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 os.environ["TASKS_DATA"] = tempfile.mkdtemp()
+import push
 import recur
 import seed
 import server
@@ -211,6 +212,63 @@ class Api(unittest.TestCase):
         for _ in range(5):
             self.assertEqual(self.call("POST", "login", {"password": "猜"})[1]["error"]["zh"], "密码不对")
         self.assertIn("一分钟", self.call("POST", "login", {"password": server.PASSWORD})[1]["error"]["zh"])
+
+    def test_push(self):
+        sent, fail = [], []
+
+        def fake(*a):
+            if fail:
+                raise push.Failed("quota")
+            sent.append(a)
+        self.addCleanup(setattr, push, "send", push.send)
+        push.send = fake
+        later = lambda **k: self.age(**k) or server.flush_push()
+        new = lambda t: self.call("POST", "tasks", {"title": t, "owner_id": 1})[1]["id"]
+        done = lambda i, s="done": self.call("PATCH", "tasks/%d" % i, {"status": s})
+        a, b, d = new("Essay [1]"), new("数学"), new("Undone")
+        done(a)
+        later(minutes=2)
+        self.assertEqual(sent, [])  # 没设置就不推送
+        self.assertEqual(self.call("POST", "push/test")[0], 400)
+        for bad in ({"service": "x", "key": "k" * 20}, {"service": "serverchan", "key": "../evil/path"}, {"service": "serverchan"}):
+            self.assertEqual(self.call("POST", "push", bad)[0], 400, bad)
+        key = "SCT" + "a1" * 10
+        self.assertEqual(self.call("POST", "push", {"service": "serverchan", "key": key})[0], 200)
+        self.assertEqual(self.call("POST", "push", {"service": "serverchan", "key": ""})[0], 200)  # 留空沿用
+        self.assertNotIn(key, json.dumps(self.call("GET", "state")[1]))
+        self.assertEqual(self.call("POST", "push", {"service": "pushplus", "key": ""})[0], 400)
+        self.assertEqual(self.call("POST", "push/test")[0], 200)
+        self.assertEqual(sent.pop()[:2], ("serverchan", key))
+        done(a, "todo"), done(a), done(b), done(d), done(d, "doing")
+        server.flush_push()
+        self.assertEqual(sent, [])  # 等一分钟
+        fail.append(1)
+        later(minutes=2)
+        self.assertEqual(self.call("GET", "state")[1]["push"]["error"], "quota")
+        fail.clear()
+        server.flush_push()
+        self.assertEqual(sent, [])  # 失败后先歇一会儿
+        self.call("POST", "push", {"service": "serverchan", "key": ""})
+        server.flush_push()
+        server.flush_push()
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][2], "完成了 2 项任务")
+        self.assertIn(r"Essay \[1\]", sent[0][3])
+        self.assertNotIn("Undone", sent[0][3])
+        done(a)  # 已完成的再保存一次，不重复推送
+        later(minutes=2)
+        self.assertEqual(len(sent), 1)
+        self.call("POST", "push", {"service": ""})
+        self.assertEqual(self.call("GET", "state")[1]["push"], {"service": "", "error": ""})
+
+    def age(self, **k):
+        """把排队时间往前拨。"""
+        c = server.connect()
+        with c:
+            for r in c.execute("SELECT * FROM push_queue").fetchall():
+                at = datetime.fromisoformat(r["at"]) - timedelta(**k)
+                c.execute("UPDATE push_queue SET at=? WHERE task_id=?", (at.isoformat(), r["task_id"]))
+        c.close()
 
     def test_z_clear_demo_keeps_own(self):
         i = self.call("POST", "tasks", {"title": "Mine", "owner_id": 1})[1]["id"]

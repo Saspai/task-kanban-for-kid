@@ -267,6 +267,16 @@ function fixed() {
 
 /* ---------- 设置 ---------- */
 const termRow = (t = {}) => `<div class="item"><input type="date" value="${t.from || ''}" aria-label="${L('开学', 'First day')}"> – <input type="date" value="${t.to || ''}" aria-label="${L('放假前最后一天', 'Last day')}"><button type="button" class="plain" data-act="rm-item" aria-label="${L('删除', 'Remove')}">×</button></div>`;
+const PUSH = [['', L('不推送', 'Off')], ['serverchan', 'Server酱'], ['pushplus', 'PushPlus']];
+function pushPanel() {
+  const p = S.push, link = (u, n) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${n}</a>`;
+  return `<div class="panel"><h3>${L('微信推送', 'WeChat messages')}</h3><p class="hint">${L('任务完成后约 1 到 2 分钟发到微信，连着完成的几项合成一条。任务名称、科目、谁做的和完成时间会经过所选的第三方服务。', 'Sends a WeChat message 1 to 2 minutes after a task is done. Tasks finished close together share one message. The task name, subject, person and time pass through the service you pick.')}</p>
+    <p class="hint">${L('密钥在这里领取：', 'Get a key from ')}${link('https://sct.ftqq.com/', 'Server酱')}${L('（免费版每天 5 条）或 ', ' (free plan: 5 messages a day) or ')}${link('https://www.pushplus.plus/', 'PushPlus')}${L('（需付费实名）。', ' (needs paid ID verification).')}</p>
+    <form id="push" style="margin-top:10px"><label class="field">${L('推送服务', 'Service')}<select name="service">${opts(PUSH, p.service)}</select></label>
+    <label class="field" style="margin:10px 0">${L('密钥', 'Key')}<input name="key" type="password" autocomplete="off" maxlength="100" placeholder="${p.service ? L('已保存，不改就留空', 'Saved. Leave blank to keep it') : 'SendKey / token'}"></label>
+    <p class="err" role="alert">${p.error ? L('上次推送失败：', 'Last message failed: ') + esc(p.error) : ''}</p>
+    <div class="bar">${p.service ? `<button type="button" data-act="push-test">${L('发一条测试', 'Send a test')}</button>` : ''}<button class="primary">${L('保存推送', 'Save')}</button></div></form></div>`;
+}
 function settings() {
   const rename = L('改名', 'Rename'), del = L('删除', 'Delete');
   const box = (t, h, hint, item, add) => `<div class="panel"><h3>${h}</h3><p class="hint">${hint}</p><ul>${S[t].map(x => `<li>${item(x)}<button class="plain" data-act="rename" data-t="${t}" data-id="${x.id}">${rename}</button><button class="plain danger" data-act="del-ref" data-t="${t}" data-id="${x.id}">${del}</button></li>`).join('')}</ul>
@@ -274,6 +284,7 @@ function settings() {
   return `<div class="sets"><div class="panel"><h3>${L('学期日期', 'School terms')}</h3><p class="hint">${L('选州会填入 2027 年公立学校的日期。私立学校可能不同，请对照校历修改。北领地请自行填写。', 'Pick a state to fill in 2027 public school dates. Private schools can differ, so check your school calendar. For NT, enter the dates yourself.')}</p>
     <form id="terms" style="margin-top:10px"><label class="field">${L('州或领地', 'State or territory')}<select name="state">${opts([['', L('自己填写', 'My own dates')], ...Object.keys(S.presets).map(k => [k, k])], S.state)}</select></label>
     <div id="term-rows" style="margin:10px 0">${S.terms.map(termRow).join('')}</div><p class="err" role="alert"></p><div class="bar"><button type="button" data-act="add-term">${L('添加学期', 'Add a term')}</button><button class="primary">${L('保存学期', 'Save terms')}</button></div></form></div>
+    ${pushPanel()}
     ${box('categories', L('科目', 'Subjects'), L('前 8 个科目各有一种颜色，更多的显示为灰色。', 'The first 8 subjects each get a colour. Extra ones are grey.'), catTag, L('新科目', 'New subject'))}
     ${box('types', L('任务类型', 'Task types'), L('用来区分作业、测验、家务等。', 'Tells homework, tests, chores and so on apart.'), d => `<span>${esc(own(d, 'name'))}</span>`, L('新类型', 'New type'))}
     ${box('people', L('家人', 'People'), L('新任务默认由列表中第一个人来做。', 'New tasks go to the first person in this list.'), p => `<span class="${p.active ? '' : 'off'}">${esc(own(p, 'name'))}</span><button class="plain" data-act="toggle-person" data-id="${p.id}">${p.active ? L('隐藏', 'Hide') : L('显示', 'Show')}</button>`, L('新成员', 'New person'))}</div>${S.password ? `<p style="margin-top:16px"><button data-act="logout">${L('在这台设备上退出', 'Sign out on this device')}</button></p>` : ''}`;
@@ -364,6 +375,7 @@ const ACT = {
   month: async e => { month = +e.n ? new Date(month.getFullYear(), month.getMonth() + +e.n, 1) : new Date(); await loadPlans(); render(); },
   logout: async () => { await api('POST', 'logout'); location.reload(); },
   notify: async () => { await Notification.requestPermission(); render(); },
+  'push-test': async (_, el) => { el.disabled = true; try { await api('POST', 'push/test'); toast(L('已发出，请看微信', 'Sent. Check WeChat')); } finally { el.disabled = false; } },
   close: () => closeDlg(),
   'add-item': () => { $('#items').insertAdjacentHTML('beforeend', step()); $('#items').lastElementChild.children[1].focus(); dirty = true; },
   'add-term': () => $('#term-rows').insertAdjacentHTML('beforeend', termRow()),
@@ -394,6 +406,11 @@ document.addEventListener('submit', async e => {
     const terms = [...f.querySelectorAll('.item')].map(r => ({ from: r.children[0].value, to: r.children[1].value }));
     try { await api('POST', 'terms', { state: f.elements.state.value, terms }); } catch (x) { f.querySelector('.err').textContent = x.message; return; }
     if (await act(async () => {})) toast(L('学期已保存', 'Terms saved'));
+    return;
+  }
+  if (f.id === 'push') {
+    try { await api('POST', 'push', Object.fromEntries(new FormData(f))); } catch (x) { f.querySelector('.err').textContent = x.message; return; }
+    if (await act(async () => {})) toast(L('推送设置已保存', 'Message settings saved'));
     return;
   }
   if (f.dataset.add) { const t = f.dataset.add; if (await act(() => api('POST', t, Object.fromEntries(new FormData(f))))) $(`[data-add=${t}] input`).focus(); return; }

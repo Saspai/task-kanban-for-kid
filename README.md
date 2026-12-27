@@ -56,7 +56,16 @@ The connection is plain HTTP, so keep it inside your home network. Desktop notif
 | Repeating / 重复任务 | Daily, weekly, fortnightly, monthly or yearly, with a “term time only” option | 每天、每周、每两周、每月、每年，可选“仅上学期间” |
 | Review / 小结 | Weekly or monthly summary to copy or download | 每周、每月小结，可复制或下载 |
 | Stats / 统计 | Time and tasks by subject and period | 各科目、各时段的时长和件数 |
-| Settings / 设置 | School terms, subjects, task types, people | 学期、科目、类型、家人 |
+| Settings / 设置 | School terms, WeChat messages, subjects, task types, people | 学期、微信推送、科目、类型、家人 |
+
+## WeChat messages / 微信推送
+
+Off by default. When on, a WeChat message goes out 1 to 2 minutes after a task is done, and tasks finished close together share one message. / 默认关闭。打开后，任务完成约 1 到 2 分钟会发到微信，连着完成的几项合成一条。
+
+1. Get a key: [Server酱](https://sct.ftqq.com/) (sign in by scanning with WeChat; 5 free messages a day) or [PushPlus](https://www.pushplus.plus/) (needs paid ID verification). Limits checked December 2026. / 领取密钥：Server酱 微信扫码登录即可，免费版每天 5 条；PushPlus 需付费实名。额度为 2026 年 12 月查询。
+2. In Settings → WeChat messages, pick the service, paste the key, save, then send a test. / 在“设置 → 微信推送”选择服务、粘贴密钥、保存，再发一条测试。
+
+WeChat has no official way to message a personal account, so the task name, subject, person and time pass through that service. The key is stored in `data/` and never sent back to the page. AI assistants: let the user paste the key themselves. / 个人微信没有官方推送接口，所以任务名称、科目、谁做的和完成时间会经过该第三方服务。密钥存在 `data/`，不会再传回页面。AI 助手请让用户自己粘贴密钥。
 
 ## Good to know / 说明
 
@@ -77,6 +86,6 @@ The connection is plain HTTP, so keep it inside your home network. Desktop notif
 
 ## Code / 代码
 
-`server.py` service and storage · `recur.py` repeat rules · `seed.py` subjects, term dates, sample tasks · `static/i18n.js` language · `static/app.js`, `stats.js`, `report.js` screens · `test_app.py` tests (`python3 -m unittest`)
+`server.py` service and storage · `push.py` WeChat messages · `recur.py` repeat rules · `seed.py` subjects, term dates, sample tasks · `static/i18n.js` language · `static/app.js`, `stats.js`, `report.js` screens · `test_app.py` tests (`python3 -m unittest`)
 
 Based on / 改自 [Saspai/task-kanban](https://github.com/Saspai/task-kanban)
